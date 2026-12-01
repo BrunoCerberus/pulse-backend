@@ -104,26 +104,53 @@ function configFor(req: Request): ProxyConfig {
 }
 
 const CACHE_TTL_MS = 5 * 60 * 1000;
-const inflight = new Map<string, Promise<ProxyResult>>();
+
+interface ArticlesPage extends ProxyResult {
+  etag: string;
+}
+
+const inflight = new Map<string, Promise<ArticlesPage>>();
 
 /**
  * Caches the whole upstream result, not just the body: nearly every list page
  * is a 206 whose `Content-Range` must replay with it (the reason
- * `api-sources` refuses to cache 206s).
+ * `api-sources` refuses to cache 206s). The ETag is cached too, so a hit
+ * skips re-hashing a ~100 KB body.
+ *
+ * Stored as `status\ncontentRange\netag\nbody`: slicing three header lines off
+ * is cheap, where a JSON envelope would re-escape and re-parse the whole body
+ * on every hit. Only the body can contain newlines, and it comes last.
  */
-function loadArticles(req: Request, cfg: ProxyConfig): Promise<ProxyResult> {
+function encodePage(page: ArticlesPage): string {
+  return `${page.status}\n${page.contentRange ?? ""}\n${page.etag}\n${page.data}`;
+}
+
+function decodePage(entry: string): ArticlesPage {
+  const a = entry.indexOf("\n");
+  const b = entry.indexOf("\n", a + 1);
+  const c = entry.indexOf("\n", b + 1);
+  return {
+    status: Number(entry.slice(0, a)),
+    contentRange: entry.slice(a + 1, b) || null,
+    etag: entry.slice(b + 1, c),
+    data: entry.slice(c + 1),
+  };
+}
+
+function loadArticles(req: Request, cfg: ProxyConfig): Promise<ArticlesPage> {
   const key = buildCacheKey("articles", req, cfg);
   const cached = getCached(key);
-  if (cached !== null) return Promise.resolve(JSON.parse(cached));
+  if (cached !== null) return Promise.resolve(decodePage(cached));
 
   let pending = inflight.get(key);
   if (!pending) {
     pending = fetchFromSupabase(req, cfg)
-      .then((result) => {
+      .then(async (result) => {
+        const page = { ...result, etag: await generateETag(result.data) };
         if (isUpstreamSuccess(result.status) && isCacheableResult(result.data)) {
-          setCached(key, JSON.stringify(result), CACHE_TTL_MS);
+          setCached(key, encodePage(page), CACHE_TTL_MS);
         }
-        return result;
+        return page;
       })
       .finally(() => inflight.delete(key));
     inflight.set(key, pending);
@@ -181,7 +208,7 @@ export async function handler(req: Request): Promise<Response> {
       );
     }
 
-    const etag = await generateETag(result.data);
+    const etag = result.etag;
     const conditional = checkConditionalRequest(req, etag);
     if (conditional) {
       return new Response(null, {

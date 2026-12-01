@@ -387,6 +387,12 @@ rather than line numbers so this stays accurate as code moves.
 
 ### Residual risks (accepted)
 
+- Cache flush: rotating non-empty `api-articles` queries (`offset`, `limit`,
+  `published_at`) can LRU-evict the hot pages from that function's memory cache.
+  Each Edge Function runs in its own isolate, so `api-categories`/`api-sources`
+  entries can't be displaced, and every flushing request already costs the
+  attacker an uncached DB query: the worst case is the pre-cache baseline, and a
+  flushed hot page refills on its next request with one coalesced query.
 - A compromised *trusted* publisher can serve malicious-but-well-formed content;
   we cap, sanitize, and SSRF-guard it but cannot vouch for editorial integrity.
 - C-URLSAFE judges a stored URL's host *lexically*; it cannot judge what a

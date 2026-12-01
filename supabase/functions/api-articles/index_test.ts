@@ -633,3 +633,27 @@ Deno.test("a failed upstream fetch is not left in flight", async () => {
     tearDownEnv(originalUrl, originalKey);
   }
 });
+
+Deno.test("cached page replays a multi-line body and an absent Content-Range intact", async () => {
+  clearCache();
+  const originalUrl = Deno.env.get("SUPABASE_URL");
+  const originalKey = Deno.env.get("SUPABASE_ANON_KEY");
+  const originalFetch = globalThis.fetch;
+  try {
+    setupEnv();
+    const body = '[\n  {"id":"1",\n   "title":"Line\\nbreak"}\n]';
+    const { counter, fetch } = makeCountingFetch(body);
+    globalThis.fetch = fetch;
+    const first = await handler(new Request("http://localhost/api-articles?limit=1"));
+    const second = await handler(new Request("http://localhost/api-articles?limit=1"));
+    assertEquals(counter.calls, 1);
+    assertEquals(second.status, 200);
+    assertEquals(second.headers.get("Content-Range"), null);
+    assertEquals(second.headers.get("ETag"), first.headers.get("ETag"));
+    assertEquals(await second.text(), body);
+    await first.body?.cancel();
+  } finally {
+    globalThis.fetch = originalFetch;
+    tearDownEnv(originalUrl, originalKey);
+  }
+});
