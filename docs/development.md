@@ -139,7 +139,7 @@ pulse-backend/
 │   │   ├── _shared/                   # cors, cache, etag, memory-cache, supabase-proxy + tests
 │   │   ├── api-categories/            # Categories endpoint (24h cache)
 │   │   ├── api-sources/               # Sources endpoint (1h cache)
-│   │   ├── api-articles/              # Articles endpoint (15min + ETag)
+│   │   ├── api-articles/              # Articles endpoint (15min + ETag + 5min memory)
 │   │   ├── api-search/                # Search endpoint (1min private)
 │   │   ├── api-health/                # Health check endpoint (no-store)
 │   │   └── api-source-health/         # Per-source fetch health + summary (60s cache)
@@ -158,7 +158,8 @@ pulse-backend/
 │       ├── httputil/                  # HTTP transports: Shared + SSRF-safe + per-host rate limiting + fuzz targets
 │       └── logger/                    # Structured logging with level support
 ├── scripts/
-│   └── check-endpoints.sh             # Shared 6-endpoint contract suite (migrations-ci contract job + deploy smoke test)
+│   ├── check-endpoints.sh             # Shared 6-endpoint contract suite (migrations-ci contract job + deploy smoke test)
+│   └── load-test.js                   # k6 concurrent-user load test (manual; costs Edge Function quota)
 ├── tasks/                             # Working notes / scratch (todo.md)
 └── .github/
     ├── workflows/

@@ -378,13 +378,21 @@ rather than line numbers so this stays accurate as code moves.
    only as a single `eq.` value (it queries as service_role, and a `neq.` or
    `in.(…)` filter is a near-full fleet query that a fresh value per request
    would keep out of the cache),
-   while the memory-cached public endpoints (`api-sources`) and non-cached `api-articles`
+   while the memory-cached public endpoints (`api-sources`, `api-articles`)
    validate UUIDs, booleans, slugs, and ISO 639-1 language codes. Empty result sets
    are not cached (`isCacheableResult`), so a rotated non-matching filter can't thrash
-   the bounded in-memory cache.
+   the bounded in-memory cache. The cache is bounded by both entry count (1024)
+   and total cached characters (16M), so rotating `offset`/`id` across large
+   `api-articles` pages evicts LRU entries instead of exhausting isolate memory.
 
 ### Residual risks (accepted)
 
+- Cache flush: rotating non-empty `api-articles` queries (`offset`, `limit`,
+  `published_at`) can LRU-evict the hot pages from that function's memory cache.
+  Each Edge Function runs in its own isolate, so `api-categories`/`api-sources`
+  entries can't be displaced, and every flushing request already costs the
+  attacker an uncached DB query: the worst case is the pre-cache baseline, and a
+  flushed hot page refills on its next request with one coalesced query.
 - A compromised *trusted* publisher can serve malicious-but-well-formed content;
   we cap, sanitize, and SSRF-guard it but cannot vouch for editorial integrity.
 - C-URLSAFE judges a stored URL's host *lexically*; it cannot judge what a

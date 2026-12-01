@@ -28,7 +28,7 @@ PostgreSQL (articles, sources, categories, fetch_logs)
 Edge Functions (caching proxy + in-memory cache)
     ├── /api-categories    → 24h + 1h memory
     ├── /api-sources       → 1h + 30min memory
-    ├── /api-articles      → 15min + ETag
+    ├── /api-articles      → 15min + ETag + 5min memory
     ├── /api-search        → 1min private
     ├── /api-health        → no-store
     └── /api-source-health → 60s (fleet health)
@@ -89,7 +89,7 @@ views, SQL functions, and the RLS/grants matrix: `docs/database-schema.md`.
 |----------|-------|
 | `/api-categories` | 24h public |
 | `/api-sources` | 1h public (public columns only) |
-| `/api-articles` | 15min + ETag |
+| `/api-articles` | 15min + ETag + 5min memory |
 | `/api-search` | 1min private |
 | `/api-health` | no-store |
 | `/api-source-health` | 60s public (service-role internally) |

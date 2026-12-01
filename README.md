@@ -88,7 +88,7 @@ Base URL: https://<project>.supabase.co/functions/v1
 
 GET /api-categories       # 24h cache
 GET /api-sources          # 1h cache
-GET /api-articles         # 15min + ETag (304 support)
+GET /api-articles         # 15min + ETag (304 support) + 5min memory
 GET /api-search?q=…       # 1min private cache
 GET /api-health           # no-store liveness probe
 GET /api-source-health    # 60s — per-source fetch health (powers the watchdog)
