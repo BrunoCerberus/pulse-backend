@@ -1,5 +1,13 @@
 import { assertEquals } from "@std/assert";
-import { cacheSize, clearCache, getCached, MAX_CACHE_ENTRIES, setCached } from "./memory-cache.ts";
+import {
+  cachedChars,
+  cacheSize,
+  clearCache,
+  getCached,
+  MAX_CACHE_CHARS,
+  MAX_CACHE_ENTRIES,
+  setCached,
+} from "./memory-cache.ts";
 
 Deno.test("getCached returns null for missing key", () => {
   clearCache();
@@ -71,4 +79,37 @@ Deno.test("getCached on expired entry returns null without LRU side effect", () 
   assertEquals(getCached("a"), null);
   assertEquals(getCached("b"), "2");
   assertEquals(cacheSize(), 1);
+});
+
+Deno.test("cache evicts oldest entries when the char budget is exceeded", () => {
+  clearCache();
+  const half = "x".repeat(MAX_CACHE_CHARS / 2);
+  setCached("a", half, 60_000);
+  setCached("b", half, 60_000);
+  assertEquals(cachedChars(), MAX_CACHE_CHARS);
+  setCached("c", "y", 60_000);
+  assertEquals(getCached("a"), null);
+  assertEquals(getCached("b"), half);
+  assertEquals(getCached("c"), "y");
+  assertEquals(cachedChars(), MAX_CACHE_CHARS / 2 + 1);
+});
+
+Deno.test("oversized value is not cached and replaces the stale entry", () => {
+  clearCache();
+  setCached("k", "old", 60_000);
+  setCached("k", "x".repeat(MAX_CACHE_CHARS + 1), 60_000);
+  assertEquals(getCached("k"), null);
+  assertEquals(cachedChars(), 0);
+});
+
+Deno.test("char total tracks overwrite, expiry and clear", () => {
+  clearCache();
+  setCached("k", "abc", 60_000);
+  setCached("k", "abcdef", 60_000);
+  assertEquals(cachedChars(), 6);
+  setCached("gone", "1234", -1);
+  assertEquals(getCached("gone"), null);
+  assertEquals(cachedChars(), 6);
+  clearCache();
+  assertEquals(cachedChars(), 0);
 });

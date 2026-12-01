@@ -378,10 +378,12 @@ rather than line numbers so this stays accurate as code moves.
    only as a single `eq.` value (it queries as service_role, and a `neq.` or
    `in.(…)` filter is a near-full fleet query that a fresh value per request
    would keep out of the cache),
-   while the memory-cached public endpoints (`api-sources`) and non-cached `api-articles`
+   while the memory-cached public endpoints (`api-sources`, `api-articles`)
    validate UUIDs, booleans, slugs, and ISO 639-1 language codes. Empty result sets
    are not cached (`isCacheableResult`), so a rotated non-matching filter can't thrash
-   the bounded in-memory cache.
+   the bounded in-memory cache. The cache is bounded by both entry count (1024)
+   and total cached characters (16M), so rotating `offset`/`id` across large
+   `api-articles` pages evicts LRU entries instead of exhausting isolate memory.
 
 ### Residual risks (accepted)
 

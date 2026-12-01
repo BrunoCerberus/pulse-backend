@@ -1,5 +1,6 @@
 import { assert, assertEquals, assertStringIncludes } from "@std/assert";
 import { handler } from "./index.ts";
+import { clearCache } from "../_shared/memory-cache.ts";
 
 function setupEnv() {
   Deno.env.set("SUPABASE_URL", "https://test.supabase.co");
@@ -26,6 +27,7 @@ function makeMockFetch(
 }
 
 Deno.test("GET success returns articles with cache and ETag", async () => {
+  clearCache();
   const originalUrl = Deno.env.get("SUPABASE_URL");
   const originalKey = Deno.env.get("SUPABASE_ANON_KEY");
   const originalFetch = globalThis.fetch;
@@ -49,6 +51,7 @@ Deno.test("GET success returns articles with cache and ETag", async () => {
 });
 
 Deno.test("non-GET returns 405", async () => {
+  clearCache();
   const req = new Request("http://localhost/api-articles", { method: "POST" });
   const res = await handler(req);
   assertEquals(res.status, 405);
@@ -57,6 +60,7 @@ Deno.test("non-GET returns 405", async () => {
 });
 
 Deno.test("OPTIONS returns CORS 204", async () => {
+  clearCache();
   const req = new Request("http://localhost/api-articles", { method: "OPTIONS" });
   const res = await handler(req);
   assertEquals(res.status, 204);
@@ -64,6 +68,7 @@ Deno.test("OPTIONS returns CORS 204", async () => {
 });
 
 Deno.test("ETag 304 Not Modified", async () => {
+  clearCache();
   const originalUrl = Deno.env.get("SUPABASE_URL");
   const originalKey = Deno.env.get("SUPABASE_ANON_KEY");
   const originalFetch = globalThis.fetch;
@@ -85,6 +90,7 @@ Deno.test("ETag 304 Not Modified", async () => {
 });
 
 Deno.test("Content-Range header forwarded", async () => {
+  clearCache();
   const originalUrl = Deno.env.get("SUPABASE_URL");
   const originalKey = Deno.env.get("SUPABASE_ANON_KEY");
   const originalFetch = globalThis.fetch;
@@ -101,6 +107,7 @@ Deno.test("Content-Range header forwarded", async () => {
 });
 
 Deno.test("fetch error returns 500", async () => {
+  clearCache();
   const originalUrl = Deno.env.get("SUPABASE_URL");
   const originalKey = Deno.env.get("SUPABASE_ANON_KEY");
   const originalFetch = globalThis.fetch;
@@ -122,6 +129,7 @@ Deno.test("fetch error returns 500", async () => {
 });
 
 Deno.test("client cannot override select via query param", async () => {
+  clearCache();
   const originalUrl = Deno.env.get("SUPABASE_URL");
   const originalKey = Deno.env.get("SUPABASE_ANON_KEY");
   const originalFetch = globalThis.fetch;
@@ -147,6 +155,7 @@ Deno.test("client cannot override select via query param", async () => {
 });
 
 Deno.test("limit is clamped to maxLimit (100)", async () => {
+  clearCache();
   const originalUrl = Deno.env.get("SUPABASE_URL");
   const originalKey = Deno.env.get("SUPABASE_ANON_KEY");
   const originalFetch = globalThis.fetch;
@@ -167,6 +176,7 @@ Deno.test("limit is clamped to maxLimit (100)", async () => {
 });
 
 Deno.test("oversized request URI returns 414", async () => {
+  clearCache();
   const big = "x".repeat(5000);
   const req = new Request(`http://localhost/api-articles?slug=${big}`);
   const res = await handler(req);
@@ -176,6 +186,7 @@ Deno.test("oversized request URI returns 414", async () => {
 });
 
 Deno.test("non-200 upstream skips ETag (no 304 replay)", async () => {
+  clearCache();
   const originalUrl = Deno.env.get("SUPABASE_URL");
   const originalKey = Deno.env.get("SUPABASE_ANON_KEY");
   const originalFetch = globalThis.fetch;
@@ -193,6 +204,7 @@ Deno.test("non-200 upstream skips ETag (no 304 replay)", async () => {
 });
 
 Deno.test("order on non-whitelisted column is dropped", async () => {
+  clearCache();
   const originalUrl = Deno.env.get("SUPABASE_URL");
   const originalKey = Deno.env.get("SUPABASE_ANON_KEY");
   const originalFetch = globalThis.fetch;
@@ -213,6 +225,7 @@ Deno.test("order on non-whitelisted column is dropped", async () => {
 });
 
 Deno.test("order on whitelisted column is forwarded", async () => {
+  clearCache();
   const originalUrl = Deno.env.get("SUPABASE_URL");
   const originalKey = Deno.env.get("SUPABASE_ANON_KEY");
   const originalFetch = globalThis.fetch;
@@ -238,6 +251,7 @@ Deno.test("order on whitelisted column is forwarded", async () => {
 });
 
 Deno.test("empty limit value falls back to defaultLimit", async () => {
+  clearCache();
   const originalUrl = Deno.env.get("SUPABASE_URL");
   const originalKey = Deno.env.get("SUPABASE_ANON_KEY");
   const originalFetch = globalThis.fetch;
@@ -258,6 +272,7 @@ Deno.test("empty limit value falls back to defaultLimit", async () => {
 });
 
 Deno.test("invalid language filter value is dropped", async () => {
+  clearCache();
   const originalUrl = Deno.env.get("SUPABASE_URL");
   const originalKey = Deno.env.get("SUPABASE_ANON_KEY");
   const originalFetch = globalThis.fetch;
@@ -282,6 +297,7 @@ Deno.test("invalid language filter value is dropped", async () => {
 });
 
 Deno.test("valid language filter value is forwarded", async () => {
+  clearCache();
   const originalUrl = Deno.env.get("SUPABASE_URL");
   const originalKey = Deno.env.get("SUPABASE_ANON_KEY");
   const originalFetch = globalThis.fetch;
@@ -305,6 +321,7 @@ Deno.test("valid language filter value is forwarded", async () => {
 });
 
 Deno.test("non-200 upstream masks PostgREST error body", async () => {
+  clearCache();
   const originalUrl = Deno.env.get("SUPABASE_URL");
   const originalKey = Deno.env.get("SUPABASE_ANON_KEY");
   const originalFetch = globalThis.fetch;
@@ -323,6 +340,7 @@ Deno.test("non-200 upstream masks PostgREST error body", async () => {
 });
 
 Deno.test("list projection omits the heavy content column", async () => {
+  clearCache();
   const originalUrl = Deno.env.get("SUPABASE_URL");
   const originalKey = Deno.env.get("SUPABASE_ANON_KEY");
   const originalFetch = globalThis.fetch;
@@ -344,6 +362,7 @@ Deno.test("list projection omits the heavy content column", async () => {
 });
 
 Deno.test("single-article request selects the detail projection", async () => {
+  clearCache();
   const originalUrl = Deno.env.get("SUPABASE_URL");
   const originalKey = Deno.env.get("SUPABASE_ANON_KEY");
   const originalFetch = globalThis.fetch;
@@ -370,6 +389,7 @@ Deno.test("single-article request selects the detail projection", async () => {
 });
 
 Deno.test("malformed id returns empty array instead of an unfiltered list", async () => {
+  clearCache();
   const originalUrl = Deno.env.get("SUPABASE_URL");
   const originalKey = Deno.env.get("SUPABASE_ANON_KEY");
   const originalFetch = globalThis.fetch;
@@ -392,6 +412,7 @@ Deno.test("malformed id returns empty array instead of an unfiltered list", asyn
 });
 
 Deno.test("multi-id `in.(...)` gets the list projection, not the detail one", async () => {
+  clearCache();
   const originalUrl = Deno.env.get("SUPABASE_URL");
   const originalKey = Deno.env.get("SUPABASE_ANON_KEY");
   const originalFetch = globalThis.fetch;
@@ -419,6 +440,7 @@ Deno.test("multi-id `in.(...)` gets the list projection, not the detail one", as
 });
 
 Deno.test("non-eq operators on id get the list projection", async () => {
+  clearCache();
   const originalUrl = Deno.env.get("SUPABASE_URL");
   const originalKey = Deno.env.get("SUPABASE_ANON_KEY");
   const originalFetch = globalThis.fetch;
@@ -444,6 +466,7 @@ Deno.test("non-eq operators on id get the list projection", async () => {
 });
 
 Deno.test("206 Partial Content is passed through, not masked as an error", async () => {
+  clearCache();
   const originalUrl = Deno.env.get("SUPABASE_URL");
   const originalKey = Deno.env.get("SUPABASE_ANON_KEY");
   const originalFetch = globalThis.fetch;
@@ -467,6 +490,7 @@ Deno.test("206 Partial Content is passed through, not masked as an error", async
 });
 
 Deno.test("genuine upstream errors are still masked", async () => {
+  clearCache();
   const originalUrl = Deno.env.get("SUPABASE_URL");
   const originalKey = Deno.env.get("SUPABASE_ANON_KEY");
   const originalFetch = globalThis.fetch;
@@ -478,6 +502,132 @@ Deno.test("genuine upstream errors are still masked", async () => {
       assertEquals(res.status, status);
       assertEquals((await res.json()).error, "upstream error");
     }
+  } finally {
+    globalThis.fetch = originalFetch;
+    tearDownEnv(originalUrl, originalKey);
+  }
+});
+
+function makeCountingFetch(data: string, status = 200, headers?: Record<string, string>) {
+  const counter = { calls: 0 };
+  const fetch = (_input: string | URL | Request, _init?: RequestInit) => {
+    counter.calls++;
+    return Promise.resolve(new Response(data, { status, headers: headers ?? {} }));
+  };
+  return { counter, fetch };
+}
+
+Deno.test("repeat request is served from memory with its 206 and Content-Range", async () => {
+  clearCache();
+  const originalUrl = Deno.env.get("SUPABASE_URL");
+  const originalKey = Deno.env.get("SUPABASE_ANON_KEY");
+  const originalFetch = globalThis.fetch;
+  try {
+    setupEnv();
+    const { counter, fetch } = makeCountingFetch('[{"id":"1","title":"Test"}]', 206, {
+      "Content-Range": "0-0/1234",
+    });
+    globalThis.fetch = fetch;
+    const first = await handler(new Request("http://localhost/api-articles?limit=1"));
+    const second = await handler(new Request("http://localhost/api-articles?limit=1&junk=1"));
+    assertEquals(counter.calls, 1);
+    assertEquals(second.status, 206);
+    assertEquals(second.headers.get("Content-Range"), "0-0/1234");
+    assertEquals(second.headers.get("ETag"), first.headers.get("ETag"));
+    assertEquals((await second.json())[0].title, "Test");
+    await first.body?.cancel();
+  } finally {
+    globalThis.fetch = originalFetch;
+    tearDownEnv(originalUrl, originalKey);
+  }
+});
+
+Deno.test("concurrent misses for the same query share one upstream request", async () => {
+  clearCache();
+  const originalUrl = Deno.env.get("SUPABASE_URL");
+  const originalKey = Deno.env.get("SUPABASE_ANON_KEY");
+  const originalFetch = globalThis.fetch;
+  try {
+    setupEnv();
+    let calls = 0;
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => release = resolve);
+    globalThis.fetch = async () => {
+      calls++;
+      await gate;
+      return new Response('[{"id":"1"}]', { status: 200 });
+    };
+    const pending = Array.from(
+      { length: 5 },
+      () => handler(new Request("http://localhost/api-articles?limit=20")),
+    );
+    release();
+    const responses = await Promise.all(pending);
+    assertEquals(calls, 1);
+    for (const res of responses) {
+      assertEquals(res.status, 200);
+      assertEquals((await res.json())[0].id, "1");
+    }
+  } finally {
+    globalThis.fetch = originalFetch;
+    tearDownEnv(originalUrl, originalKey);
+  }
+});
+
+Deno.test("different queries get separate cache entries", async () => {
+  clearCache();
+  const originalUrl = Deno.env.get("SUPABASE_URL");
+  const originalKey = Deno.env.get("SUPABASE_ANON_KEY");
+  const originalFetch = globalThis.fetch;
+  try {
+    setupEnv();
+    const { counter, fetch } = makeCountingFetch('[{"id":"1"}]');
+    globalThis.fetch = fetch;
+    await (await handler(new Request("http://localhost/api-articles?limit=20"))).body?.cancel();
+    await (await handler(new Request("http://localhost/api-articles?limit=20&offset=20"))).body
+      ?.cancel();
+    assertEquals(counter.calls, 2);
+  } finally {
+    globalThis.fetch = originalFetch;
+    tearDownEnv(originalUrl, originalKey);
+  }
+});
+
+Deno.test("upstream errors and empty results are not cached", async () => {
+  const originalUrl = Deno.env.get("SUPABASE_URL");
+  const originalKey = Deno.env.get("SUPABASE_ANON_KEY");
+  const originalFetch = globalThis.fetch;
+  try {
+    setupEnv();
+    for (const [data, status] of [['{"message":"boom"}', 503], ["[]", 200]] as const) {
+      clearCache();
+      const { counter, fetch } = makeCountingFetch(data, status);
+      globalThis.fetch = fetch;
+      await (await handler(new Request("http://localhost/api-articles?limit=1"))).body?.cancel();
+      await (await handler(new Request("http://localhost/api-articles?limit=1"))).body?.cancel();
+      assertEquals(counter.calls, 2);
+    }
+  } finally {
+    globalThis.fetch = originalFetch;
+    tearDownEnv(originalUrl, originalKey);
+  }
+});
+
+Deno.test("a failed upstream fetch is not left in flight", async () => {
+  clearCache();
+  const originalUrl = Deno.env.get("SUPABASE_URL");
+  const originalKey = Deno.env.get("SUPABASE_ANON_KEY");
+  const originalFetch = globalThis.fetch;
+  try {
+    setupEnv();
+    globalThis.fetch = () => Promise.reject(new Error("network down"));
+    const failed = await handler(new Request("http://localhost/api-articles?limit=1"));
+    assertEquals(failed.status, 500);
+    await failed.body?.cancel();
+    globalThis.fetch = makeMockFetch('[{"id":"1"}]');
+    const recovered = await handler(new Request("http://localhost/api-articles?limit=1"));
+    assertEquals(recovered.status, 200);
+    await recovered.body?.cancel();
   } finally {
     globalThis.fetch = originalFetch;
     tearDownEnv(originalUrl, originalKey);

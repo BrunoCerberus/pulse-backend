@@ -27,19 +27,25 @@
  * ## Caching
  * - Cache-Control: 15 min fresh, 30 min stale-while-revalidate
  * - ETag/304 supported, but only for 200 OK upstream responses
+ * - 5 min in-memory cache; concurrent misses for the same query share one
+ *   upstream request, so a burst of identical app launches costs one DB query
  *
  * @module api-articles
  */
 import { corsHeaders, handleCors } from "../_shared/cors.ts";
 import { CacheDurations, cacheHeaders } from "../_shared/cache.ts";
 import { checkConditionalRequest, generateETag } from "../_shared/etag.ts";
+import { getCached, setCached } from "../_shared/memory-cache.ts";
 import {
+  buildCacheKey,
   fetchFromSupabase,
+  isCacheableResult,
   isLanguageFilter,
   isSingleUuidEqFilter,
   isUpstreamSuccess,
   isUuidFilter,
   type ProxyConfig,
+  type ProxyResult,
   tooLong,
 } from "../_shared/supabase-proxy.ts";
 
@@ -97,6 +103,34 @@ function configFor(req: Request): ProxyConfig {
   return id !== null && isSingleUuidEqFilter(id) ? detailConfig : config;
 }
 
+const CACHE_TTL_MS = 5 * 60 * 1000;
+const inflight = new Map<string, Promise<ProxyResult>>();
+
+/**
+ * Caches the whole upstream result, not just the body: nearly every list page
+ * is a 206 whose `Content-Range` must replay with it (the reason
+ * `api-sources` refuses to cache 206s).
+ */
+function loadArticles(req: Request, cfg: ProxyConfig): Promise<ProxyResult> {
+  const key = buildCacheKey("articles", req, cfg);
+  const cached = getCached(key);
+  if (cached !== null) return Promise.resolve(JSON.parse(cached));
+
+  let pending = inflight.get(key);
+  if (!pending) {
+    pending = fetchFromSupabase(req, cfg)
+      .then((result) => {
+        if (isUpstreamSuccess(result.status) && isCacheableResult(result.data)) {
+          setCached(key, JSON.stringify(result), CACHE_TTL_MS);
+        }
+        return result;
+      })
+      .finally(() => inflight.delete(key));
+    inflight.set(key, pending);
+  }
+  return pending;
+}
+
 export async function handler(req: Request): Promise<Response> {
   const corsResponse = handleCors(req);
   if (corsResponse) return corsResponse;
@@ -131,7 +165,7 @@ export async function handler(req: Request): Promise<Response> {
   }
 
   try {
-    const result = await fetchFromSupabase(req, configFor(req));
+    const result = await loadArticles(req, configFor(req));
 
     // ETag/304 only on success — never cache or echo error bodies (which would
     // pin clients to a stale error state on `If-None-Match` replay, and may

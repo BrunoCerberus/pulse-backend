@@ -41,6 +41,8 @@ see [database-schema.md](./database-schema.md) for the exact column set.
 Returns a paginated list of articles with source and category information.
 
 - **Cache:** 15 minutes (with `stale-while-revalidate` for 30 minutes)
+- 5-minute in-memory cache at the Edge Function layer. Concurrent requests for
+  the same query share one upstream fetch.
 - **ETag:** Sent on 200 OK responses; send `If-None-Match` for a 304. Errors
   (4xx/5xx) are never ETagged, so a stale conditional request can't pin a
   client to an error state.
