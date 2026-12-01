@@ -132,7 +132,7 @@ pulse-backend/
 ├── supabase/
 │   ├── config.toml                    # Edge Functions config
 │   ├── migrations/
-│   │   └── 001_*.sql … 036_*.sql      # 36 ordered migrations — see setup.md for the annotated list
+│   │   └── 001_*.sql … 038_*.sql      # 38 ordered migrations — see setup.md for the annotated list
 │   ├── functions/                     # Edge Functions (caching proxy)
 │   │   ├── deno.json                  # Deno config (imports/tasks)
 │   │   ├── deno.lock                  # Deno dependency lockfile

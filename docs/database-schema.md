@@ -129,13 +129,19 @@ Monitoring records for RSS fetch operations.
 | articles | `idx_articles_url_hash` | B-tree | Deduplication lookups |
 | articles | `idx_articles_created_at` | B-tree DESC | Cleanup queries |
 | articles | `idx_articles_search` | GIN | Full-text search |
-| articles | `idx_articles_category_published` | B-tree | Composite: category + date |
-| articles | `idx_articles_image_backfill_candidates` | partial B-tree | Backfill candidate selection |
-| articles | `idx_articles_content_backfill_candidates` | partial B-tree | Backfill candidate selection |
+| articles | `idx_articles_source_published` | B-tree | Composite: source_id + date |
+| articles | `idx_articles_language` | B-tree | Filter by language |
+| articles | `idx_articles_language_published` | B-tree | Composite: language + date |
+| articles | `idx_articles_category_slug_published` | B-tree | Composite: category_slug + date (`/api-articles` category pages) |
+| articles | `idx_articles_source_slug_published` | B-tree | Composite: source_slug + date (`/api-articles` source pages) |
 | fetch_logs | `idx_fetch_logs_started_at` | B-tree DESC | Recent logs |
 
-Several indexes from migration 006 were dropped in migration 025 once they
-showed `idx_scan = 0` over a multi-week observation window.
+Migration 025 dropped indexes that showed `idx_scan = 0` over a multi-week
+observation window: `idx_articles_category_published`, `idx_articles_media_type`,
+the two backfill-candidate partial indexes, and `idx_sources_circuit_open`. The
+category composite went unused because the API filters on the denormalized
+`category_slug`, not `category_id`; migration 038 indexes the slug columns
+instead.
 
 ---
 
