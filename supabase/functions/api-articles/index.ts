@@ -146,8 +146,9 @@ function loadArticles(req: Request, cfg: ProxyConfig): Promise<ArticlesPage> {
   if (!pending) {
     pending = fetchFromSupabase(req, cfg)
       .then(async (result) => {
+        if (!isUpstreamSuccess(result.status)) return { ...result, etag: "" };
         const page = { ...result, etag: await generateETag(result.data) };
-        if (isUpstreamSuccess(result.status) && isCacheableResult(result.data)) {
+        if (isCacheableResult(result.data)) {
           setCached(key, encodePage(page), CACHE_TTL_MS);
         }
         return page;
