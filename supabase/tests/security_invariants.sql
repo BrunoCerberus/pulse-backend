@@ -6,7 +6,7 @@
 -- HOW IT RUNS (see .github/workflows/migrations-ci.yml):
 --   psql "<local-stack-conn>" -v ON_ERROR_STOP=1 -f supabase/tests/security_invariants.sql
 --
--- Run AFTER `supabase db reset --no-seed` has applied every migration (001..037) from
+-- Run AFTER `supabase db reset --no-seed` has applied every migration (001..038) from
 -- scratch against the Supabase local stack. The local stack provisions the
 -- Supabase-managed roles (anon, authenticated, service_role, authenticator) and
 -- the `request.jwt.claims` request GUC that these migrations reference; a bare
