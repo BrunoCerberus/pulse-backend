@@ -16,8 +16,8 @@
  * empty/whitespace/oversized queries.
  *
  * ## Caching
- * Cache-Control: 1 minute, public (same response for all callers since
- * `verify_jwt = false`).
+ * Cache-Control: 1 minute, private (per-query results must not linger in
+ * shared caches; see `_shared/cache.ts`).
  *
  * @module api-search
  */

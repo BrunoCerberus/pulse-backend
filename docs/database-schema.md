@@ -41,11 +41,12 @@ RSS feed configurations for news sources.
 | `created_at` | TIMESTAMPTZ | Row creation timestamp |
 | `updated_at` | TIMESTAMPTZ | Last update timestamp |
 | `language` | VARCHAR(5) | ISO 639-1 language code (default: 'en') |
-| `fetch_interval_hours` | INT | Adaptive fetch frequency (migration 015) |
+| `fetch_interval_hours` | INTEGER NOT NULL DEFAULT 2 | Adaptive fetch frequency (migration 015); podcasts/videos set to 6 |
 | `etag` | TEXT | Conditional-GET validator (migration 019); the worker drops values over 1 KB |
 | `last_modified` | TEXT | Conditional-GET validator (migration 019); the worker drops values over 1 KB |
 | `consecutive_failures` | INT | Circuit-breaker counter (migration 019) |
 | `circuit_open_until` | TIMESTAMPTZ | Cool-off timestamp when circuit trips (migration 019) |
+| `max_content_length` | INTEGER, default NULL | Optional per-source content cap in runes (migration 030); NULL = use the worker's global cap, clamped to MIN(this, global) |
 
 **Constraints:**
 - `slug` is unique
@@ -72,10 +73,10 @@ News articles fetched from RSS feeds.
 | `author` | VARCHAR(255) | Article author name |
 | `source_id` | UUID | FK to sources |
 | `category_id` | UUID | FK to categories (inherited from source) |
-| `source_name` | TEXT | Denormalized from sources (migration 016) |
-| `source_slug` | TEXT | Denormalized from sources (migration 016) |
-| `category_name` | TEXT | Denormalized from categories (migration 016) |
-| `category_slug` | TEXT | Denormalized from categories (migration 016) |
+| `source_name` | VARCHAR(255) | Denormalized from sources (migration 016) |
+| `source_slug` | VARCHAR(100) | Denormalized from sources (migration 016) |
+| `category_name` | VARCHAR(100) | Denormalized from categories (migration 016) |
+| `category_slug` | VARCHAR(100) | Denormalized from categories (migration 016) |
 | `language` | VARCHAR(5) | ISO 639-1 language code (inherited from source) |
 | `media_type` | VARCHAR(20) | Media type: 'podcast' or 'video' |
 | `media_url` | TEXT | Direct URL to audio/video file |
@@ -187,13 +188,38 @@ internally; anon callers hit the Edge Function, not the view directly.
 
 All SECURITY DEFINER functions use `SET search_path = ''` and fully
 qualified references (`public.articles`, `pg_catalog.now()`, …). Each
-includes an in-function `CURRENT_USER` check so a future REVOKE typo or
-signature overload can't accidentally expose the write paths to anon.
+includes an in-function caller gate reading the JWT role from
+`request.jwt.claims` (allowing `service_role`, or `SESSION_USER =
+'postgres'` for direct connections), so a future REVOKE typo or
+signature overload can't accidentally expose the write paths to anon
+(migration 033 replaced the original `CURRENT_USER` check, which always
+resolved to the definer inside SECURITY DEFINER and was therefore dead
+code).
 
-### cleanup_old_articles(days_to_keep INT)
+### cleanup_old_articles(days_to_keep INT DEFAULT 30)
 
-Removes articles older than the specified retention period.
+Removes articles older than the specified retention period (the worker
+passes 7 explicitly; the SQL default is 30). Deletes from `articles`
+only; `fetch_logs` are purged by a separate worker-issued REST DELETE
+(see `docs/data-retention.md`).
 SECURITY DEFINER, batched in 5,000-row chunks, `statement_timeout = '5min'`.
+
+**Granted to:** `service_role` only.
+
+### prune_old_image_urls(days_to_keep INTEGER)
+
+NULLs `image_url` and `thumbnail_url` on articles older than the given
+age (migration 031; the worker passes 3). Shrinks GIN/TOAST storage
+without deleting still-listable rows. SECURITY DEFINER, batched in
+5,000-row chunks, `statement_timeout = '5min'`.
+
+**Granted to:** `service_role` only.
+
+### prune_old_content(days_to_keep INTEGER)
+
+NULLs `content` on articles older than the given age (migration 032;
+the worker passes 2). SECURITY DEFINER, batched in 5,000-row chunks,
+`statement_timeout = '5min'`.
 
 **Granted to:** `service_role` only.
 

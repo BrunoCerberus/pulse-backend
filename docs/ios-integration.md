@@ -64,6 +64,20 @@ the protections that matter come from the DB-layer grants + RLS, which
 this section covers via the view above. Treat any operational column not
 in the safe set as "service-role only" and don't try to read it from iOS.
 
+## `sources` column restriction (2026-06 security sweep)
+
+Migration `034_restrict_sources_columns.sql` restricted anon SELECT on the
+`sources` base table to its public column set: `id`, `name`, `slug`,
+`website_url`, `logo_url`, `category_id`, `language`, `is_active`. The
+operational columns (`feed_url`, `etag`, `last_modified`,
+`consecutive_failures`, `circuit_open_until`, `last_fetched_at`,
+`fetch_interval_hours`, `max_content_length`) are service-role only. A
+direct `client.from("sources").select()` that requests one of them, or a
+decoder with a non-Optional field mapped to one (an earlier revision of
+this guide's `SupabaseSource` did exactly that with `feed_url`), now fails
+with a permission error or a missing-key decode error. The `api-sources`
+Edge Function returns the granted set and is the recommended path.
+
 ## Step 1: Add Supabase Swift SDK
 
 Add to your `Package.swift` or via Xcode:
@@ -137,8 +151,6 @@ struct SupabaseArticle: Codable {
     let createdAt: Date
     let sourceName: String?
     let sourceSlug: String?
-    let sourceLogoUrl: String?
-    let sourceWebsiteUrl: String?
     let categoryName: String?
     let categorySlug: String?
 
@@ -150,8 +162,6 @@ struct SupabaseArticle: Codable {
         case createdAt = "created_at"
         case sourceName = "source_name"
         case sourceSlug = "source_slug"
-        case sourceLogoUrl = "source_logo_url"
-        case sourceWebsiteUrl = "source_website_url"
         case categoryName = "category_name"
         case categorySlug = "category_slug"
     }
@@ -190,11 +200,13 @@ struct SupabaseCategory: Codable {
 }
 
 // MARK: - Supabase Source Response
+//
+// Only the anon-granted columns are decodable here (migration 034):
+// feed_url and the other operational columns are service-role only.
 struct SupabaseSource: Codable {
     let id: String
     let name: String
     let slug: String
-    let feedUrl: String
     let websiteUrl: String?
     let logoUrl: String?
     let categoryId: String?
@@ -202,7 +214,6 @@ struct SupabaseSource: Codable {
 
     enum CodingKeys: String, CodingKey {
         case id, name, slug
-        case feedUrl = "feed_url"
         case websiteUrl = "website_url"
         case logoUrl = "logo_url"
         case categoryId = "category_id"
@@ -519,8 +530,6 @@ struct SupabaseArticle: Codable {
     let createdAt: Date
     let sourceName: String?
     let sourceSlug: String?
-    let sourceLogoUrl: String?
-    let sourceWebsiteUrl: String?
     let categoryName: String?
     let categorySlug: String?
 
@@ -538,8 +547,6 @@ struct SupabaseArticle: Codable {
         case createdAt = "created_at"
         case sourceName = "source_name"
         case sourceSlug = "source_slug"
-        case sourceLogoUrl = "source_logo_url"
-        case sourceWebsiteUrl = "source_website_url"
         case categoryName = "category_name"
         case categorySlug = "category_slug"
         case mediaType = "media_type"

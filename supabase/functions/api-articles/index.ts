@@ -26,7 +26,7 @@
  *
  * ## Caching
  * - Cache-Control: 15 min fresh, 30 min stale-while-revalidate
- * - ETag/304 supported, but only for 200 OK upstream responses
+ * - ETag/304 supported, but only for successful (200/206) upstream responses
  * - 5 min in-memory cache; concurrent misses for the same query share one
  *   upstream request, so a burst of identical app launches costs one DB query
  *

@@ -63,7 +63,6 @@ paths = [
   '''docs/data-retention\.md''',
   '''\.github/lgpd-gdpr-rules\.toml''',
   '''\.github/pii-allowlist\.txt''',
-  '''\.github/workflows/lgpd-conformance\.yml''',
-  '''\.github/workflows/gdpr-conformance\.yml''',
+  '''\.github/workflows/privacy-conformance\.yml''',
   '''\.github/actions/conformance-pii-scan/action\.yml''',
 ]

@@ -56,9 +56,11 @@ cd rss-worker && go test -v ./...
 ## Security-critical code — read THREAT_MODEL.md first
 
 **Every RSS feed, article page, and media enclosure is hostile, attacker-controlled input.**
-`THREAT_MODEL.md` documents every control by ID (C-SSRF, C-URLSAFE, C-SANITIZE, C-LIMITS, C-CANON,
-C-CLAMP, C-RATELIMIT, C-CIRCUIT, C-GRANT, C-VIEW, C-DEFINER, C-CALLERGATE, C-SEARCHCAP, C-BATCHCAP,
-C-WRITEREVOKE, C-FUZZ) across:
+`THREAT_MODEL.md` documents every control by ID. Ingestion: C-SSRF, C-OGIMG, C-LIMITS, C-SANITIZE,
+C-URLSAFE, C-CANON, C-CLAMP, C-RATELIMIT, C-CIRCUIT. Database: C-GRANT, C-VIEW, C-DEFINER,
+C-CALLERGATE, C-SEARCHCAP, C-BATCHCAP, C-WRITEREVOKE. CI / supply chain: C-FORKGATE, C-PIN,
+C-NOCRED, C-WFLINT, C-LEASTPRIV, C-DEPSCAN, C-SECRETSCAN, C-CONFORMANCE. Testing: C-FUZZ.
+They span:
 
 - `internal/httputil` — SSRF resolve-once, forbidden-IP rejection, redirect re-validation
 - `internal/parser` — body-size caps, URL safety/canonicalization, bidi/control stripping, date

@@ -6,6 +6,11 @@ Guide for monitoring, troubleshooting, and maintaining the Pulse Backend.
 
 ### Fetch Logs
 
+> Since migration 027, `fetch_logs` is fully revoked from `anon` /
+> `authenticated`. Run these queries from the Supabase dashboard (Table
+> Editor / SQL editor, which connects as a privileged role) or with the
+> service-role key, never from the public REST surface.
+
 Check recent fetch operations in Supabase Table Editor or via SQL:
 
 ```sql
@@ -37,18 +42,24 @@ View workflow runs:
 1. Go to Repository → Actions tab
 2. Check `fetch-rss.yml` for RSS fetching (every 2 hours)
 3. Check `cleanup.yml` for article cleanup (daily at 3 AM UTC)
-4. Check `watchdog.yml` for source-health alerts (hourly, fails the
+4. Check `backfill.yml` for og:image + content backfill (daily at 04:30 UTC;
+   manual `workflow_dispatch` accepts `kind: both|images|content`)
+5. Check `watchdog.yml` for source-health alerts (hourly, fails the
    job + sends GitHub email when `circuit_open` / `stale` /
    `high_failure` cross thresholds defined inline, when DB size passes 60% of
    quota, or when the latest successful source fetch is more than 180 minutes
    old). The watchdog reads DB size itself through `get_db_size_bytes` and its
    public logs show only `db_quota` ok / over / error / n/a; see the exact size
-   in the Supabase dashboard. `error` (the RPC refused the key, or the function
-   is gone) fails the job; `n/a` (timeout or 5xx) only warns.
-5. Check `deploy.yml` for production deploys — gated by the
+   in the Supabase dashboard. `error` (the RPC refused the key, the function
+   is gone, or the response was 401/403/404) fails the job; `n/a` (timeout or
+   5xx) only warns.
+6. Check `deploy.yml` for production deploys — gated by the
    `production` GitHub Environment (required-reviewer approval,
    master-only); deploys pause for human approval in the Actions UI.
    See [ci-cd.md](ci-cd.md) for the full ordered pipeline.
+7. If a scheduled workflow silently stops running, check `keepalive.yml`
+   (monthly): GitHub disables crons after 60 days without a commit, and
+   keepalive resets that inactivity timer.
 
 ### Key Metrics to Monitor
 
@@ -59,6 +70,7 @@ View workflow runs:
 | Errors per run | 0-2 | > 5 |
 | Fetch duration | 1-3 minutes | > 10 minutes |
 | Latest successful fetch age | < 2 hours | > 180 minutes |
+| Circuit-open / stale / high-failure source counts | Low single digits | Watchdog fails the job past its inline thresholds in `watchdog.yml` (currently 8 / 27 / 15) |
 
 ---
 
@@ -150,9 +162,10 @@ parameters, or `/amp` variants) defeats hash-based dedup.
 **Symptoms:** Approaching Supabase row limits
 
 **Resolution:**
-1. Reduce retention period temporarily:
+1. Reduce retention period temporarily (the daily default is 7 days; a
+   smaller value deletes more):
    ```sql
-   SELECT cleanup_old_articles(14);  -- Keep only 14 days
+   SELECT cleanup_old_articles(3);  -- Keep only 3 days
    ```
 2. Run cleanup manually:
    ```bash
@@ -259,7 +272,11 @@ for its direct `get_db_size_bytes` call.
    env, so no Edge Function redeploy is needed after a rotation in the
    Supabase dashboard.
 5. Check the next watchdog run. If the repository secret still holds the old
-   key, it fails with `db_quota=error` (HTTP 401 or 403) rather than passing.
+   key, it fails with `db_quota=error` (HTTP 401, 403, or 404) rather than passing.
+6. If the optional `staging` Environment is enabled (repo variable
+   `STAGING_ENABLED=true`), update its `STAGING_SUPABASE_*` secret copies too
+   (see [ci-cd.md](ci-cd.md)'s Secrets section), or deploys to staging will
+   keep using the old key.
 
 Rotate proactively after merging the security-hardening PR for the first
 time, since the previous key spent ≥ one cycle in the Authorization
@@ -278,7 +295,7 @@ Supabase free tier limits:
 - 50,000 monthly active users
 
 **Mitigations:**
-1. Reduce article retention: `cleanup_old_articles(14)`
+1. Reduce article retention: `cleanup_old_articles(3)` (the daily default is 7)
 2. Reduce fetch frequency (edit workflow cron)
 3. Deactivate low-value sources
 4. Upgrade to Pro tier ($25/month)
@@ -293,3 +310,18 @@ For higher traffic:
 1. Increase cache durations in `_shared/cache.ts`
 2. Add CDN in front of Supabase (Cloudflare, etc.)
 3. Consider read replicas (Supabase Pro feature)
+
+### Load Testing
+
+`scripts/load-test.js` (k6) simulates concurrent app users browsing the
+deployed API:
+
+```bash
+BASE_URL="https://<ref>.supabase.co/functions/v1" k6 run scripts/load-test.js
+```
+
+Defaults: 1000 peak users, 30s ramp, 1m hold (~5 requests per user per 10s),
+which costs roughly 40K Edge Function invocations, about 8% of the free
+tier's monthly quota. The run aborts as soon as more than 5% of requests
+fail. Knobs: `PEAK_USERS`, `RAMP`, `HOLD` (all documented in the script
+header). Run it deliberately, not casually.

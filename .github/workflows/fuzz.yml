@@ -12,7 +12,7 @@ name: Extended Fuzz
 
 on:
   schedule:
-    # 02:00 UTC daily — an otherwise-empty slot (see docs/ci-cd.md's cron table).
+    # 02:00 UTC daily — an otherwise-empty slot (see docs/ci-cd.md's workflow table).
     - cron: '0 2 * * *'
   workflow_dispatch:
     inputs:
