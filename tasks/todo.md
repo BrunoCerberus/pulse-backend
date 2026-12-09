@@ -110,3 +110,20 @@ All fixes are uncommitted working-tree edits on master.
 - Watchdog fleet-size numbers could not be verified from the repo (migration
   023 is data-driven); reworded rather than asserting a number.
 - `docs/content-sources.md` had no findings from any subagent; left as-is.
+
+### Addendum: CI failure during PR (same branch, 2 extra commits)
+
+First CI run failed Trivy Filesystem Scan (twice, including a rerun). Root
+cause: trivy-action drops `--severity` when building the SARIF
+(aquasecurity/trivy-action#309), so the exit-code gate fired on two
+freshly published, not-yet-scored NVD CVEs in `golang.org/x/net v0.63.0`
+(CVE-2026-97044, CVE-2026-97047, UNKNOWN severity, fixed in v0.64.0).
+Reproduced locally with trivy 0.70.0 (the CI version) without the severity
+filter. Fixes:
+
+1. `fix(ci)`: `limit-severities-for-sarif: "true"` in security.yml so the
+   gate actually enforces CRITICAL/HIGH as documented.
+2. `chore(deps)`: bump `golang.org/x/net` to v0.64.0 (fixes both CVEs;
+   build/vet/full test suite pass locally).
+
+All 27 checks green afterwards.
