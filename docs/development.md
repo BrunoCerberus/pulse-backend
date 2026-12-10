@@ -12,7 +12,7 @@ export SUPABASE_URL="https://your-project.supabase.co"
 export SUPABASE_SERVICE_ROLE_KEY="your-service-role-key"
 
 # Optional
-export LOG_LEVEL=INFO                   # DEBUG, INFO (default), WARN, ERROR
+export LOG_LEVEL=INFO                   # DEBUG, INFO (default), WARN, ERROR, FATAL
 export LOG_FORMAT=text                  # text (default) or json (for log aggregators)
 export HOST_RATE_LIMIT_RPS=2.0          # per-host requests/sec for RSS/og:image/content
 export HOST_RATE_LIMIT_BURST=5          # per-host burst allowance
@@ -55,7 +55,7 @@ make fuzz              # Fuzz every target (30s each; FUZZTIME=5m to extend)
 # Build & Run
 make build             # Build the RSS worker binary
 make run               # Run the RSS worker (fetch feeds)
-make cleanup           # Remove articles older than 7 days (and same-age fetch_logs)
+make cleanup           # Daily purge: articles + fetch_logs older than 7 days; NULLs image URLs (>3d) and content (>2d)
 make backfill-images   # Fetch og:images for articles missing images
 make backfill-content  # Extract content for articles
 
@@ -74,7 +74,8 @@ make clean             # Remove build artifacts
 
 The `make deploy*` targets deploy to the project you linked with
 `supabase link`. Supabase CLI v3 (CI pins 3.4.0) asks before every hosted
-deploy, and pressing Enter declines.
+deploy, and pressing Enter declines. There is no per-function target for
+`api-source-health`; `make deploy` (all functions) covers it.
 
 ## Testing
 
@@ -91,13 +92,20 @@ make test-deno      # Deno Edge Function tests
 make fuzz           # Every fuzz target, 30s each
 ```
 
+For load rehearsal against a deployed project, `scripts/load-test.js` (k6)
+simulates concurrent app users: `BASE_URL=https://<ref>.supabase.co/functions/v1
+k6 run scripts/load-test.js`. Its defaults (~1000 peak users) cost roughly
+40K Edge Function invocations, so run it deliberately; knobs and the abort
+threshold are documented in the script header.
+
 Coverage is not robustness: 100% proves each line ran once, not that hostile
 bytes leave it intact. The parsing and SSRF surfaces therefore carry **fuzz
 targets** (`internal/parser/fuzz_test.go`, `internal/httputil/fuzz_test.go`)
 that assert control invariants — no tag survives `cleanHTML`, `canonicalizeURL`
 is a fixed point, a malformed-length IP is refused rather than treated as
-routable. Add a target alongside any new code that consumes feed input; both
-fuzz workflows discover `func FuzzXxx` by grep, so no workflow edit is needed.
+routable. Add a target alongside any new code that consumes feed input; the
+nightly fuzz workflow and `make fuzz` both discover `func FuzzXxx` by grep,
+so neither needs an edit for a new target.
 Seeds in `testdata/fuzz/` replay as ordinary subtests on every `go test`, so
 commit a crasher as a seed in the same PR that fixes it.
 
@@ -111,7 +119,9 @@ pulse-backend/
 ├── README.md                          # Landing page + documentation index
 ├── CLAUDE.md                          # Canonical agent guidance (Claude Code + any AGENTS.md tool)
 ├── AGENTS.md                          # → symlink to CLAUDE.md (vendor-neutral agents.md alias)
+├── THREAT_MODEL.md                    # Security controls by ID (C-SSRF, C-LIMITS, …); keep current in the same PR
 ├── SECURITY.md                        # Vulnerability disclosure policy
+├── PATCHING.md                        # Security-fix workflow (private advisory → release)
 ├── Makefile                           # Common commands (make help)
 ├── .gitignore
 ├── docs/
@@ -134,7 +144,7 @@ pulse-backend/
 │   ├── migrations/
 │   │   └── 001_*.sql … 038_*.sql      # 38 ordered migrations — see setup.md for the annotated list
 │   ├── functions/                     # Edge Functions (caching proxy)
-│   │   ├── deno.json                  # Deno config (imports/tasks)
+│   │   ├── deno.json                  # Deno config (imports, lint, fmt)
 │   │   ├── deno.lock                  # Deno dependency lockfile
 │   │   ├── _shared/                   # cors, cache, etag, memory-cache, supabase-proxy + tests
 │   │   ├── api-categories/            # Categories endpoint (24h cache)
@@ -162,6 +172,7 @@ pulse-backend/
 │   └── load-test.js                   # k6 concurrent-user load test (manual; costs Edge Function quota)
 ├── tasks/                             # Working notes / scratch (todo.md)
 └── .github/
+    ├── actions/                       # Composite actions: setup-go-worker (Go toolchain pin), ensure-ripgrep, 4 conformance-* steps
     ├── workflows/
     │   ├── fetch-rss.yml              # RSS fetch job (every 2 hours)
     │   ├── cleanup.yml                # Cleanup job (daily 3 AM UTC)
@@ -170,8 +181,8 @@ pulse-backend/
     │   ├── fuzz.yml                   # Extended nightly fuzzing, one matrix job per target
     │   ├── security.yml               # Secret scan, SAST, deps; post-merge/weekly SBOM
     │   ├── codeql.yml                 # CodeQL static analysis (push/PR + weekly)
-    │   ├── pr-checks.yml              # PR-only: title, go.mod sync, migration format
-    │   ├── deploy.yml                 # Gated deploy: migrations → functions → 6-endpoint smoke test
+    │   ├── pr-checks.yml              # PR-only: title, go.mod sync, migration format, THREAT_MODEL currency, dependency review
+    │   ├── deploy.yml                 # Gated deploy: encrypted backup → migrations → functions → api-health + 6-endpoint contract suite
     │   ├── migrations-ci.yml          # Migrations from scratch + incremental + invariants; Edge Function contract tests
     │   ├── lint-meta.yml              # actionlint (+ shellcheck) + zizmor over all workflows
     │   ├── watchdog.yml               # Source health + DB-quota check hourly (fails job on degradation)

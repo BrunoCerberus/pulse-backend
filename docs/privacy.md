@@ -1,5 +1,5 @@
 ---
-last_reviewed: 2026-05-14
+last_reviewed: 2026-12-09
 ---
 
 # Pulse Backend — Privacy Position
@@ -27,9 +27,10 @@ Three buckets, all derived from public sources or operational telemetry:
 2. **Sources and categories** — static configuration: feed URL, display name,
    slug, language, fetch interval, circuit-breaker state. No subscriber
    information.
-3. **Operational logs (`fetch_logs`)** — per-fetch summary: `run_id`,
-   `sources_processed`, `articles_inserted`, `errors`, status. No user
-   identifiers, no IP addresses, no request fingerprints.
+3. **Operational logs (`fetch_logs`)** — per-fetch summary: `id`,
+   `started_at` / `completed_at`, `sources_processed`,
+   `articles_fetched` / `articles_inserted` / `articles_skipped`, `errors`,
+   `status`. No user identifiers, no IP addresses, no request fingerprints.
 
 The `author` field captures journalist bylines (e.g. "Jane Smith, Reuters").
 These are public-record professional attributions and are processed under the
@@ -78,9 +79,14 @@ A full list with purpose, region, and DPA status is maintained in
 
 ## Retention
 
-- Articles: 7 days. Auto-purged by daily cleanup workflow.
-- `fetch_logs`: 7 days (same cleanup pass).
-- Backups: Supabase platform-managed PITR only. No long-term archives.
+- Articles: 7 days. Auto-purged by daily cleanup workflow (which also NULLs
+  `content` past 2 days and image URLs past 3; see data-retention.md).
+- `fetch_logs`: 7 days, purged by the same daily cleanup run (a direct
+  worker-issued REST DELETE; there is no RPC for this table).
+- Backups: Supabase platform-managed PITR, plus encrypted pre-deploy backup
+  artifacts (`deploy.yml` dumps schema + data before each production deploy,
+  encrypts them, and GitHub expires the artifact after 30 days). No other
+  long-term archives.
 
 Details and rationale in [`docs/data-retention.md`](./data-retention.md).
 

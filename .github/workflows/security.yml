@@ -192,7 +192,7 @@ jobs:
         uses: golang/govulncheck-action@032d45514ae346b1db93c04b0c90b841c370344f # v1.1.0
         with:
           # Analyse with the SAME Go the worker builds with (go.mod's pinned
-          # 1.25.x), NOT the action's default `go-version-input: stable`.
+          # 1.26.x), NOT the action's default `go-version-input: stable`.
           # "stable" resolves to whatever the runner has (e.g. an unpatched
           # go1.26.3), so govulncheck would report stdlib CVEs already fixed in
           # the project's pinned toolchain. Empty go-version-input lets
@@ -243,6 +243,13 @@ jobs:
           scan-ref: .
           scanners: vuln,secret,misconfig
           severity: CRITICAL,HIGH
+          # Without this, trivy-action drops --severity when it builds the SARIF
+          # report, and exit-code then fires on findings of ANY severity (e.g.
+          # freshly published, not-yet-scored NVD CVEs), so the gate silently
+          # stops being CRITICAL/HIGH. Limiting the SARIF keeps the gate and the
+          # Security-tab report on the same severities.
+          # Upstream: aquasecurity/trivy-action#309.
+          limit-severities-for-sarif: "true"
           # SARIF for the Security tab; trivy writes the report before applying
           # exit-code, so the gate (exit-code 1 on a CRITICAL/HIGH finding) and
           # the upload below (if: always()) coexist.

@@ -82,9 +82,10 @@ enforces the following invariants on every PR and weekly cron:
 - **No CPF or CNPJ patterns** in source, tests, migrations, or docs (CPF
   format `XXX.XXX.XXX-XX`; CNPJ format `XX.XXX.XXX/XXXX-XX`). Defended
   via ripgrep regex pass + `gitleaks` custom rules over full git history.
-- **No disallowed email addresses**. The maintainer email and a small set
-  of RFC 6761 reserved-domain placeholders are listed in
-  `.github/pii-allowlist.txt`. Any other email literal fails the build.
+- **No disallowed email addresses**. The maintainer email, a small set
+  of RFC 6761 reserved-domain placeholders, and two non-mailbox literals
+  (the Anthropic co-author trailer and GitHub's SSH remote URL) are listed
+  in `.github/pii-allowlist.txt`. Any other email literal fails the build.
 - **No IP-address-shaped variables flowing into the logger**. Heuristic
   regex pass over `rss-worker/` Go source. This is defense-in-depth; the
   actual guarantee is architectural — the Go worker does not serve user

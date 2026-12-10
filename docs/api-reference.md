@@ -24,7 +24,7 @@ All proxy endpoints (`api-articles`, `api-sources`, `api-categories`,
 | Column whitelist | The server always sends a fixed `select=` to PostgREST. Client `?select=` overrides are ignored — the response shape is the documented column set. |
 | `limit` cap | `api-articles` clamps `limit` to 100. Negative / NaN / empty values fall back to the default. |
 | `order` allow-list | Only the columns documented per endpoint can drive `order=`. Other columns silently fall back to the default. |
-| URL length | Total request URI > 4096 chars → **414 Request URI too long**. |
+| URL length | Query string > 4096 chars → **414 Request URI too long**. |
 | Per-value length | Each filter value > 256 chars is dropped (rejects giant `in.(...)` lists). |
 
 These guards apply to traffic that goes through the Edge Functions. The iOS
@@ -42,10 +42,14 @@ Returns a paginated list of articles with source and category information.
 
 - **Cache:** 15 minutes (with `stale-while-revalidate` for 30 minutes)
 - 5-minute in-memory cache at the Edge Function layer. Concurrent requests for
-  the same query share one upstream fetch.
-- **ETag:** Sent on 200 OK responses; send `If-None-Match` for a 304. Errors
-  (4xx/5xx) are never ETagged, so a stale conditional request can't pin a
-  client to an error state.
+  the same query share one upstream fetch. The cache is a bounded LRU (1024
+  entries / 16M chars total) and empty `[]` results are never cached, so
+  rotating non-matching filters can't evict hot pages. A memory-cache hit
+  replays the stored status, `Content-Range`, and `ETag`, so a paged 206 can
+  come back from memory as a 206.
+- **ETag:** Sent on successful responses (200, and 206 for paged lists); send
+  `If-None-Match` for a 304. Errors (4xx/5xx) are never ETagged, so a stale
+  conditional request can't pin a client to an error state.
 
 #### Query Parameters
 
@@ -111,9 +115,16 @@ article body must fetch it by id.
 
 | Header | Description |
 |--------|-------------|
-| `ETag` | Hash of response data for conditional requests (200 only) |
-| `Content-Range` | Pagination info (e.g., `0-19/1234`) |
+| `ETag` | Hash of response data for conditional requests (success responses: 200/206) |
+| `Content-Range` | Pagination info (e.g., `0-19/1234`), sent with the 206 that paged list responses normally carry |
 | `Cache-Control` | `public, max-age=900, stale-while-revalidate=1800` |
+
+List responses commonly arrive as **206 Partial Content** rather than 200
+(the proxy requests an estimated row count), and `api-categories` /
+`api-sources` pass 206 + `Content-Range` through the same way. Clients
+should treat any 2xx as success, not just `status === 200`. Browsers cannot
+read `Content-Range` (see CORS: only `etag` and `cache-control` are exposed);
+native clients are unaffected.
 
 #### Example
 
@@ -271,8 +282,13 @@ view can stay revoked from anon at the DB layer.
 | `is_active` | boolean | Filter by active status. `eq.true` or `eq.false` only. | `is_active=eq.true` |
 | `order` | string | Sort order. Allowed: `name`, `slug`, `consecutive_failures`, `last_fetched_at`. | `order=consecutive_failures.desc` |
 
-Filters take a single `eq.` value. Any other operator (`neq.`, `in.(…)`, …) is
-dropped and the request returns the unfiltered fleet view, which is cached.
+Filters take a single `eq.` value with a validated payload: `id` must be a
+canonical UUID, `slug` kebab-case up to 128 chars, `is_active` exactly
+`eq.true` or `eq.false`. Any other operator (`neq.`, `in.(…)`, …) or
+malformed value is dropped and the request returns the unfiltered fleet
+view, which is cached. Empty-fleet responses are not memory-cached, so a
+caller rotating nonexistent `id`/`slug` values can't evict the hot
+(unfiltered) watchdog entry.
 
 #### Response
 
@@ -306,6 +322,10 @@ The response does not include database size. Migration 027 revoked it from
 anon because it tells an attacker filling the database how close the quota is,
 and this endpoint answers anyone. The watchdog reads it directly through the
 service-role-only `get_db_size_bytes` RPC.
+
+`high_failure_count` counts sources with `consecutive_failures >= 3` whose
+circuit is not yet open. `stale_count` counts active sources with a closed
+circuit and no article fetched in the last 7 days.
 
 `latest_successful_fetch_at` is the newest `last_fetched_at` among active
 sources; that column records successful fetches. Values more than an hour ahead
@@ -351,11 +371,33 @@ Only GET is supported.
 
 ### 414 Request URI Too Long
 
-Total query string > 4096 characters.
+Query string > 4096 characters.
 
 ```json
 { "error": "Request URI too long" }
 ```
+
+### Upstream errors (status passthrough, generic body)
+
+The proxy endpoints mask the upstream PostgREST error body but preserve its
+status code:
+
+```json
+{ "error": "upstream error" }
+```
+
+`api-source-health` has two extra failure modes, neither cached: `500` with
+`{"error": "Service configuration missing"}` when the service-role
+environment is absent, and `206` with `{"error": "partial upstream result"}`
+(plus `Content-Range`) when PostgREST truncates the fleet rows. A summary
+computed over a subset would undercount every field, so the endpoint refuses
+rather than serving wrong numbers.
+
+`api-search` is the exception: it calls the `search_articles` RPC directly
+and passes the upstream status and body through verbatim, carrying the
+search `Cache-Control` (a CDN can therefore cache a 60s error). The RPC is
+anon-GRANTed, so nothing is widened, but its error shape is PostgREST's, not
+the generic one above.
 
 ### 500 Internal Server Error
 
@@ -379,7 +421,10 @@ Access-Control-Expose-Headers: etag, cache-control
 ```
 
 Credentials are not allowed (no `Allow-Credentials`); the anon key is, by
-design, public.
+design, public. `OPTIONS` preflight returns **204 No Content** with the same
+headers. `Access-Control-Expose-Headers` lists only `etag` and
+`cache-control`, so browser clients can read those two but not
+`Content-Range`.
 
 ---
 
@@ -390,5 +435,9 @@ plus the per-endpoint guards above. Free tier limits:
 
 - 500,000 Edge Function invocations / month
 - 2 million database rows read / month
+
+`scripts/load-test.js` (k6) rehearses concurrent app traffic against these
+limits; its defaults simulate ~1000 users and cost ~40K invocations per run
+(see the script header). Run it deliberately, not casually.
 
 See [Supabase pricing](https://supabase.com/pricing) for current limits.

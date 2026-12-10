@@ -191,7 +191,8 @@ rather than line numbers so this stays accurate as code moves.
   wrap 169.254.169.254), the deprecated IPv4-compatible block (`::/96`, which
   wraps a v4 the way `::ffff:` does but isn't unwrapped by `Unmap`) and
   site-local block (`fec0::/10`), 6to4 relay anycast (192.88.99/24), reserved
-  Class-E + limited-broadcast (240/4), benchmarking / documentation space, and
+  Class-E + limited-broadcast (240/4), benchmarking / documentation space,
+  IETF protocol assignments (192.0.0.0/24), and
   Azure's WireServer (`168.63.129.16`): a public-looking address that answers
   only from inside an Azure VM, which is what a GitHub-hosted runner is.
   `ValidateSSRFTarget` pre-flights scheme + host. Redirects are re-validated.
@@ -210,8 +211,11 @@ rather than line numbers so this stays accurate as code moves.
   by date, so oldest-first feeds still ingest new items — *before* enrichment,
   which also bounds the og:image / content fetches a feed can trigger, then
   `fitByteBudget` holds the feed's stored text to `MaxFeedBytes` (2 MB),
-  newest-first, storing older items without content rather than dropping
-  them. The body cap bounds worker *memory*, not rows: without these, one
+  newest-first, storing older items without content when that fits the
+  remaining budget and dropping them when it does not. A per-source
+  `sources.max_content_length` (migration 030) can only tighten the global
+  content cap: `EffectiveContentCap` clamps it to MIN(per-source, global),
+  so a misconfigured large value cannot escape the ceiling. The body cap bounds worker *memory*, not rows: without these, one
   50 MB feed of tiny items inserts hundreds of thousands of rows in a run. The
   content backfill (`runContentBackfill`) applies the same per-source budget,
   so serving short pages at fetch time and huge ones at backfill time can't
@@ -237,11 +241,14 @@ rather than line numbers so this stays accurate as code moves.
   not fold into the `k` of a tag.
 - **C-URLSAFE** — `isSafeArticleURL` is the single storage guard shared by all
   four publisher-URL sinks (article link, thumbnail, media via `isSafeMediaURL`,
-  og:image via `isAcceptableOGImage`). It rejects non-`http(s)` schemes, empty
+  og:image via `isAcceptableOGImage`); the `maxURLLen` (2048) cap lives at the
+  sinks, not in the guard itself: `isSafeMediaURL` adds it for media /
+  thumbnail / og:image URLs, and `itemToArticle` length-checks the article
+  link after canonicalization. It rejects non-`http(s)` schemes, empty
   hosts, control / bidi-override codepoints (`urlHasUnsafeRune`), **invalid
   UTF-8** (storage's JSON encoding would rewrite it to U+FFFD, so the guard
   would judge a different string from the one served, and x/net/idna's handling
-  of it varies by Go version), over-`maxURLLen` URLs, **embedded userinfo** (`trusted.com@evil/` phishing spoof), and **any
+  of it varies by Go version), **embedded userinfo** (`trusted.com@evil/` phishing spoof), and **any
   forbidden or obfuscated IP-literal host** — `hostIsForbiddenIPLiteral` runs
   `IsForbiddenIP` on canonical literals and decodes inet_aton decimal/hex/octal
   forms (`2852039166`, `0x7f000001`) that `net.ParseIP` misses but iOS
@@ -288,8 +295,10 @@ rather than line numbers so this stays accurate as code moves.
   027/033 plus `prune_old_image_urls` / `prune_old_content` from 031/032) check
   `request.jwt.claims->>'role'` for `service_role` (or a direct `postgres`
   session) — defence in depth behind the GRANT boundary.
-- **C-SEARCHCAP** — `search_articles` rejects empty/whitespace/>200-char queries
+- **C-SEARCHCAP** — `search_articles` rejects NULL, empty, and >200-char queries
   and runs under `statement_timeout = '3s'` with an explicit projection.
+  Whitespace trimming (and the whitespace-only rejection) happens one layer
+  up, in the `api-search` Edge Function.
 - **C-BATCHCAP** — `bump_backfill_attempts` rejects arrays over 10K entries.
 - **C-WRITEREVOKE** — `articles`/`sources`/`categories` carry a table-level
   `INSERT/UPDATE/DELETE/TRUNCATE` REVOKE (migrations 035 + 037) so the GRANT
@@ -338,8 +347,9 @@ rather than line numbers so this stays accurate as code moves.
   no control/bidi codepoint survives `sanitizeText`, `canonicalizeURL` is a
   fixed point (dedup depends on it), and a malformed-length IP is refused
   rather than treated as routable. `fuzz.yml` runs a long nightly pass per
-  target with a cached, compounding corpus. Minimized failing inputs are
-  committed under `testdata/fuzz/` and replay on every ordinary PR test run.
+  target with a cached, compounding corpus. Minimized failing inputs must be
+  committed under `testdata/fuzz/` and replay on every ordinary PR test run
+  (none committed yet; every current seed is an inline `f.Add` corpus entry).
   This exists because statement coverage proves only that each line ran once —
   it does not prove hostile bytes leave it intact, and the first target written
   here found a C-SANITIZE bypass in 16 seconds.
@@ -373,17 +383,26 @@ rather than line numbers so this stays accurate as code moves.
    just length), or operator-injection becomes a real disclosure/oracle vector.
    `ProxyConfig.paramValidators` exists for exactly this: endpoints validate their
    filter values so a malformed value is dropped before the upstream DB round-trip.
-   All proxy endpoints return a **generic** error body (never the raw upstream
-   PostgREST error) — `api-source-health` accepts each of `id`/`slug`/`is_active`
+   All `supabase-proxy` endpoints return a **generic** error body (never the
+   raw upstream PostgREST error); `api-search` bypasses the proxy and passes
+   the RPC's status and body through verbatim (the RPC is anon-GRANTed, so
+   nothing widens), — `api-source-health` accepts each of `id`/`slug`/`is_active`
    only as a single `eq.` value (it queries as service_role, and a `neq.` or
    `in.(…)` filter is a near-full fleet query that a fresh value per request
    would keep out of the cache),
    while the memory-cached public endpoints (`api-sources`, `api-articles`)
-   validate UUIDs, booleans, slugs, and ISO 639-1 language codes. Empty result sets
+   validate UUIDs, booleans, and ISO 639-1 language codes (`api-sources`
+   deliberately leaves `slug` unvalidated so a publisher-defined slug can
+   never be silently dropped; junk-value cache thrash is neutralized by
+   `isCacheableResult` below). Empty result sets
    are not cached (`isCacheableResult`), so a rotated non-matching filter can't thrash
    the bounded in-memory cache. The cache is bounded by both entry count (1024)
    and total cached characters (16M), so rotating `offset`/`id` across large
-   `api-articles` pages evicts LRU entries instead of exhausting isolate memory.
+   `api-articles` pages evicts LRU entries instead of exhausting isolate
+   memory. `api-source-health` additionally refuses partial (206) upstream
+   results and ignores `last_fetched_at` values skewed into the future, so
+   neither a truncated fleet page nor a skewed clock can distort the health
+   summary.
 
 ### Residual risks (accepted)
 

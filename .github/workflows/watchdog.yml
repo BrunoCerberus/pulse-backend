@@ -4,8 +4,9 @@ name: Source Health Watchdog
 # thresholds are exceeded. A failed workflow triggers GitHub's built-in email
 # notifications to repo watchers — no external alerting service needed.
 #
-# Thresholds below are intentionally generous for the default fleet of ~133
-# sources. Fetch freshness is tighter because it detects scheduler-wide stalls.
+# Thresholds below are intentionally generous for the default fleet of ~136
+# seeded sources (a few inactivated by migration 023). Fetch freshness is
+# tighter because it detects scheduler-wide stalls.
 
 on:
   schedule:
@@ -39,7 +40,8 @@ jobs:
       # bearer). The key is used only for the direct DB-size RPC call below,
       # scoped to the step that makes it.
       # Thresholds — fail the job when any of these are exceeded.
-      # Calibrated post-cleanup (migration 023 inactivated 16 dead sources).
+      # Calibrated post-cleanup (migration 023 inactivated the dead sources
+      # it identified; the exact count is data-driven, see its header).
       # Baseline floor on 2026-05-12 after cleanup: circuit_open=1, stale=23,
       # high_failure=0. Headroom of ~4-7 sources before alert fires:
       #   - stale at 23 → 27 catches widespread degradation, tolerates monthly

@@ -109,6 +109,7 @@ Two scopes:
 | `SUPABASE_ACCESS_TOKEN` | `deploy.yml` |
 | `SUPABASE_PROJECT_REF` | `deploy.yml` |
 | `SUPABASE_DB_PASSWORD` | `deploy.yml` (the pre-deploy `supabase db dump --remote` and `supabase db push --remote`; from Supabase dashboard → Project Settings → Database). If absent, the deploy fails before any migration runs or function ships. |
+| `BACKUP_ENCRYPTION_KEY` | `deploy.yml` (passphrase, e.g. `openssl rand -base64 32`, that encrypts the pre-deploy schema+data dump before it is uploaded as the `pre-deploy-backup-<sha>` artifact). If absent, the deploy fails: the dump contains service-role-only columns and must never be uploaded in the clear. |
 
 Configure the `production` Environment with **required reviewers** (yourself) and
 **deployment branches: master only**. This gates every deploy on a human approval
@@ -124,7 +125,13 @@ The workflows are already configured (full table in [ci-cd.md](ci-cd.md)):
 - `cleanup.yml` - Runs daily at 3 AM UTC
 - `backfill.yml` - og:image + content backfill daily at 04:30 UTC (manual `workflow_dispatch` accepts `kind: both|images|content`)
 - `watchdog.yml` - Source-health and DB-quota check hourly (fails the job + emails on circuit/stale/high-failure/DB-quota or fetch-freshness breaches)
-- `migrations-ci.yml` - On PR/push touching `supabase/migrations/**`, `supabase/config.toml`, or `supabase/tests/**`: boots the local Supabase stack, applies all migrations from scratch, `supabase db lint`, then runs the SQL security-invariant assertions
+- `migrations-ci.yml` - Runs on every PR/push to `master` (an internal path
+  filter decides what actually executes): schema changes (`supabase/migrations/**`,
+  `supabase/config.toml`, `supabase/tests/**`) boot the local Supabase stack,
+  apply all migrations from scratch, `supabase db lint`, then run the SQL
+  security-invariant assertions; function changes (or `scripts/check-endpoints.sh`
+  edits) additionally run the six-endpoint contract job against the migrated
+  stack. `workflow_dispatch` force-runs both jobs.
 - `lint-meta.yml` - `actionlint` (+ shellcheck on run-blocks) over all workflows on PR/push
 
 Go to the **Actions** tab and enable workflows if prompted.
@@ -155,15 +162,23 @@ asks first, or needs `--yes` when nothing can answer.
 
 **Automated (after the `production` Environment is set up):** any merge to
 `master` touching `supabase/migrations/**`, `supabase/functions/**`, or
-`supabase/config.toml` queues a deploy in `deploy.yml`. The job pauses on the
-"Waiting" step until a maintainer clicks **Approve and deploy** in the Actions
-UI, then runs three ordered steps under `set -e`: (1) **apply migrations** via
-`supabase db push --yes --remote`, after an encrypted pre-deploy backup and a
-`--dry-run` (fails the deploy if `SUPABASE_DB_PASSWORD` is unset, so functions
-never ship without their migrations); (2) **deploy Edge Functions** via
-`supabase functions deploy --yes --remote=<ref>`; (3) **api-health smoke test** that curls
-`${SUPABASE_URL}/functions/v1/api-health` with retries and expects
-`{"status":"ok"}`. A failed migration aborts before functions deploy.
+`supabase/config.toml` queues a deploy in `deploy.yml`. A preflight job first
+waits for the required CI checks to pass on that exact commit (fails closed),
+then the deploy job pauses on the "Waiting" step until a maintainer clicks
+**Approve and deploy** in the Actions UI, then runs under `set -e`:
+(1) **encrypted pre-deploy backup** - dumps schema + data, encrypts with
+`BACKUP_ENCRYPTION_KEY`, and uploads the `pre-deploy-backup-<sha>` artifact
+(30-day retention); the deploy fails if `SUPABASE_DB_PASSWORD` or
+`BACKUP_ENCRYPTION_KEY` is unset; (2) **apply migrations** via
+`supabase db push --yes --remote`, after a `--dry-run` (functions never ship
+without their migrations); (3) **deploy Edge Functions** via
+`supabase functions deploy --yes --remote=<ref>`; (4) **api-health wait** that
+curls `${SUPABASE_URL}/functions/v1/api-health` with retries and expects
+`{"status":"ok"}`; (5) **full six-endpoint contract suite** via
+`scripts/check-endpoints.sh`. A failed migration aborts before functions deploy.
+If a `staging` Environment is configured (`STAGING_ENABLED=true` repo variable
++ `STAGING_SUPABASE_*` secrets), the whole migrate/deploy/contract path runs
+there first; otherwise it is skipped and production proceeds unchanged.
 
 The Edge Functions provide a caching layer for the iOS app with Cache-Control
 headers. They also enforce request guards (column whitelist, `limit` clamp, `q`

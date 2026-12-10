@@ -1,5 +1,5 @@
 ---
-last_reviewed: 2026-05-14
+last_reviewed: 2026-12-09
 ---
 
 # Record of Processing Activities — Pulse Backend
@@ -42,9 +42,9 @@ regulation.
 | Purpose                          | Aggregate publicly-syndicated news RSS feeds, normalise them, and serve them via a read-only API to the Pulse iOS app. |
 | Categories of data subjects      | None. The system does not process personal data of identifiable natural persons. |
 | Categories of personal data      | None. The `author` field captures public journalistic bylines treated under the journalism exemption (GDPR Art. 85 / LGPD Art. 4 § II). |
-| Recipients                       | Read-only public API; the only consumer is the Pulse iOS client, authenticated via the Supabase anon key. |
+| Recipients                       | Read-only public API; the only consumer is the Pulse iOS client, using the public Supabase anon key (no end-user authentication). |
 | Cross-border transfers           | None applicable. Supabase project region and GitHub Actions runner region are configuration details, not transfers of personal data. |
-| Retention period                 | Articles: 7 days. `fetch_logs`: 7 days. No backups beyond Supabase platform-managed PITR. |
+| Retention period                 | Articles: 7 days. `fetch_logs`: 7 days. Backups: Supabase platform-managed PITR plus encrypted pre-deploy backup artifacts (30-day retention, auto-expiring; see `docs/data-retention.md`). |
 | Lawful basis (GDPR Art. 6)       | Not applicable — no personal data is processed. |
 | Legal basis (LGPD Art. 7)        | Not applicable — no personal data is processed. |
 | Technical / organizational measures | TLS, RLS, SSRF-aware HTTP client, per-host rate limiting, exact coverage on hostile-input packages plus a 98% floor on the rest of the worker, weekly security audit (`security.yml`), unified conformance workflow (`privacy-conformance.yml`). |
@@ -88,3 +88,4 @@ read-only article data.
 | Date       | Change                                                |
 |------------|-------------------------------------------------------|
 | 2026-05-14 | Initial ROPA drafted alongside the conformance workflows. |
+| 2026-12-09 | Docs crosscheck: anon-key wording corrected (public key, no end-user auth); retention row now includes the 30-day encrypted pre-deploy backup artifacts. |

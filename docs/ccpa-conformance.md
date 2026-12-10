@@ -123,9 +123,9 @@ information from consumers.
 ## "Sale" and "sharing" (§1798.140(ad), (ah))
 
 Not applicable. The backend does not sell or share personal information.
-Article content is served to the Pulse iOS app via an authenticated
-Supabase anon key; the content served is publicly-available RSS-syndicated
-news, not consumer personal information.
+Article content is served to the Pulse iOS app via the public Supabase
+anon key (no end-user authentication); the content served is
+publicly-available RSS-syndicated news, not consumer personal information.
 
 ## Consumer rights contact
 
