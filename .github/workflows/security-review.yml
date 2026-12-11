@@ -89,7 +89,7 @@ jobs:
           fi
 
       - name: Run Claude security review
-        uses: anthropics/claude-code-action@686da461dadac38c2bde9089909de4042a75ebf0 # v1
+        uses: anthropics/claude-code-action@686da461dadac38c2bde9089909de4042a75ebf0 # v1.0.85
         env:
           CLAUDE_CODE_EFFORT_LEVEL: low
         with:

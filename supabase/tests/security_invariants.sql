@@ -6,7 +6,7 @@
 -- HOW IT RUNS (see .github/workflows/migrations-ci.yml):
 --   psql "<local-stack-conn>" -v ON_ERROR_STOP=1 -f supabase/tests/security_invariants.sql
 --
--- Run AFTER `supabase db reset --no-seed` has applied every migration (001..038) from
+-- Run AFTER `supabase db reset --no-seed` has applied every migration (001..039) from
 -- scratch against the Supabase local stack. The local stack provisions the
 -- Supabase-managed roles (anon, authenticated, service_role, authenticator) and
 -- the `request.jwt.claims` request GUC that these migrations reference; a bare
@@ -157,18 +157,23 @@ END $$;
 --   requires the *initial* session user to be a superuser. The Supabase local
 --   stack's `postgres` role is NOT a superuser, so that statement is denied
 --   ("permission denied to set session authorization"). `SET ROLE` doesn't help
---   either — it changes CURRENT_USER, not SESSION_USER. So a behavioral
+--   either - it changes CURRENT_USER, not SESSION_USER. So a behavioral
 --   rejection test isn't possible from CI; we assert the two things that matter
 --   via the catalog instead, both privilege-free:
---     (a) every write function's body contains the request.jwt.claims gate —
---         i.e. migration 033's fix, NOT the dead CURRENT_USER check from 027;
+--     (a) every overload of every write function's body carries migration 033's
+--         complete gate: the request.jwt.claims read, the service_role role
+--         comparison, AND the postgres SESSION_USER bypass. A substring-only
+--         check (the old form) passed a second, weaker overload, or a gate
+--         that kept the string but broke the logic.
 --     (b) the GRANT boundary, which migration 033 itself calls the actual
 --         load-bearing security: anon + authenticated have no EXECUTE,
---         service_role does. has_function_privilege() reads the catalog.
+--         service_role does - checked per overload. has_function_privilege()
+--         reads the catalog.
 DO $$
 DECLARE
     fn       TEXT;
     fn_oid   OID;
+    fn_def   TEXT;
     expected TEXT[] := ARRAY[
         'cleanup_old_articles',
         'batch_update_article_images',
@@ -180,32 +185,40 @@ DECLARE
     ];
 BEGIN
     FOREACH fn IN ARRAY expected LOOP
-        SELECT p.oid INTO fn_oid
-        FROM pg_catalog.pg_proc p
-        JOIN pg_catalog.pg_namespace n ON n.oid = p.pronamespace
-        WHERE n.nspname = 'public' AND p.proname = fn
-        ORDER BY p.oid
-        LIMIT 1;
+        fn_oid := NULL;
+        FOR fn_oid, fn_def IN
+            SELECT p.oid, pg_catalog.pg_get_functiondef(p.oid)
+            FROM pg_catalog.pg_proc p
+            JOIN pg_catalog.pg_namespace n ON n.oid = p.pronamespace
+            WHERE n.nspname = 'public' AND p.proname = fn
+        LOOP
+            -- (a) migration 033's gate is present and intact on every overload:
+            -- not the dead CURRENT_USER check it replaced, not a half-restored
+            -- variant that keeps one fragment.
+            IF fn_def NOT LIKE '%request.jwt.claims%' THEN
+                RAISE EXCEPTION 'INVARIANT 4 FAILED: an overload of public.% lacks the request.jwt.claims caller gate (regressed to the dead CURRENT_USER check?) (migration 033)', fn;
+            END IF;
+            IF fn_def NOT LIKE '%''service_role''%' THEN
+                RAISE EXCEPTION 'INVARIANT 4 FAILED: an overload of public.% lacks the service_role role comparison (caller gate weakened) (migration 033)', fn;
+            END IF;
+            IF fn_def NOT LIKE '%SESSION_USER = ''postgres''%' THEN
+                RAISE EXCEPTION 'INVARIANT 4 FAILED: an overload of public.% lacks the postgres SESSION_USER bypass (caller gate weakened) (migration 033)', fn;
+            END IF;
+
+            -- (b) GRANT boundary per overload - the actual security per 033.
+            IF has_function_privilege('anon', fn_oid, 'EXECUTE') THEN
+                RAISE EXCEPTION 'INVARIANT 4 FAILED: anon can EXECUTE public.% (REVOKE regressed) (migration 027/033)', fn;
+            END IF;
+            IF has_function_privilege('authenticated', fn_oid, 'EXECUTE') THEN
+                RAISE EXCEPTION 'INVARIANT 4 FAILED: authenticated can EXECUTE public.% (REVOKE regressed) (migration 027/033)', fn;
+            END IF;
+            IF NOT has_function_privilege('service_role', fn_oid, 'EXECUTE') THEN
+                RAISE EXCEPTION 'INVARIANT 4 FAILED: service_role cannot EXECUTE public.% (GRANT missing) (migration 027/033)', fn;
+            END IF;
+        END LOOP;
 
         IF fn_oid IS NULL THEN
             RAISE EXCEPTION 'INVARIANT 4 FAILED: write function public.% not found (migration 033)', fn;
-        END IF;
-
-        -- (a) migration 033's JWT-claim gate is present (not the dead
-        -- CURRENT_USER check it replaced, which lacked request.jwt.claims).
-        IF pg_catalog.pg_get_functiondef(fn_oid) NOT LIKE '%request.jwt.claims%' THEN
-            RAISE EXCEPTION 'INVARIANT 4 FAILED: public.% lacks the request.jwt.claims caller gate (regressed to the dead CURRENT_USER check?) (migration 033)', fn;
-        END IF;
-
-        -- (b) GRANT boundary — the actual security per migration 033.
-        IF has_function_privilege('anon', fn_oid, 'EXECUTE') THEN
-            RAISE EXCEPTION 'INVARIANT 4 FAILED: anon can EXECUTE public.% (REVOKE regressed) (migration 027/033)', fn;
-        END IF;
-        IF has_function_privilege('authenticated', fn_oid, 'EXECUTE') THEN
-            RAISE EXCEPTION 'INVARIANT 4 FAILED: authenticated can EXECUTE public.% (REVOKE regressed) (migration 027/033)', fn;
-        END IF;
-        IF NOT has_function_privilege('service_role', fn_oid, 'EXECUTE') THEN
-            RAISE EXCEPTION 'INVARIANT 4 FAILED: service_role cannot EXECUTE public.% (GRANT missing) (migration 027/033)', fn;
         END IF;
     END LOOP;
 END $$;
@@ -215,8 +228,8 @@ END $$;
 -- INVARIANT 5: search_articles input validation returns ZERO rows for empty and
 --              over-length (>200 char) queries.
 -- -----------------------------------------------------------------------------
--- Guards migrations 027 (introduced the length cap), 028, and 036 (current
--- form). The function signature is public.search_articles(search_query TEXT,
+-- Guards migrations 027 (introduced the length cap), 028, 036 (language +
+-- offset), and 039 (offset cap; current form). The function signature is public.search_articles(search_query TEXT,
 -- result_limit INT DEFAULT 20, search_language TEXT DEFAULT NULL,
 -- result_offset INT DEFAULT 0). The two-argument calls below still resolve
 -- because the added parameters are defaulted.
@@ -471,6 +484,183 @@ BEGIN
             RAISE EXCEPTION 'INVARIANT 11 FAILED: view public.% is not security_invoker=on (reloptions=%) (migration 005/020/027)', v, opts;
         END IF;
     END LOOP;
+END $$;
+
+
+-- -----------------------------------------------------------------------------
+-- INVARIANT 12: anon/authenticated have NO privileges on public.fetch_logs
+--               (SELECT/INSERT/UPDATE/DELETE/TRUNCATE), but service_role can
+--               SELECT.
+-- -----------------------------------------------------------------------------
+-- Guards migration 027's defence-in-depth REVOKE (fetch_logs is the worker's
+-- monitoring table; anon/authenticated never read it, only service_role
+-- through api-source-health). has_table_privilege() reads the catalog, so no
+-- role switching is needed (see INVARIANT 4's note).
+DO $$
+DECLARE
+    r    TEXT;
+    priv TEXT;
+BEGIN
+    FOREACH r IN ARRAY ARRAY['anon', 'authenticated'] LOOP
+        FOREACH priv IN ARRAY ARRAY['SELECT', 'INSERT', 'UPDATE', 'DELETE', 'TRUNCATE'] LOOP
+            IF has_table_privilege(r, 'public.fetch_logs', priv) THEN
+                RAISE EXCEPTION 'INVARIANT 12 FAILED: % has % on public.fetch_logs (migration 027 REVOKE regressed)', r, priv;
+            END IF;
+        END LOOP;
+    END LOOP;
+
+    IF NOT has_table_privilege('service_role', 'public.fetch_logs', 'SELECT') THEN
+        RAISE EXCEPTION 'INVARIANT 12 FAILED: service_role lost SELECT on public.fetch_logs (migration 027)';
+    END IF;
+END $$;
+
+
+-- -----------------------------------------------------------------------------
+-- INVARIANT 13: anon/authenticated cannot SELECT public.source_health, but
+--               service_role can.
+-- -----------------------------------------------------------------------------
+-- Guards migration 027's H8 fix. source_health exposes operational fleet state
+-- (failure counts, circuit state, last-fetch age); the Edge Function
+-- api-source-health reads it only as service_role. A re-grant to anon would
+-- re-open the reconnaissance surface 027 closed.
+DO $$
+DECLARE
+    r TEXT;
+BEGIN
+    FOREACH r IN ARRAY ARRAY['anon', 'authenticated'] LOOP
+        IF has_table_privilege(r, 'public.source_health', 'SELECT') THEN
+            RAISE EXCEPTION 'INVARIANT 13 FAILED: % can SELECT public.source_health (migration 027 H8 revoke regressed)', r;
+        END IF;
+    END LOOP;
+
+    IF NOT has_table_privilege('service_role', 'public.source_health', 'SELECT') THEN
+        RAISE EXCEPTION 'INVARIANT 13 FAILED: service_role lost SELECT on public.source_health (migration 027 H8)';
+    END IF;
+END $$;
+
+
+-- -----------------------------------------------------------------------------
+-- INVARIANT 14: anon/authenticated cannot EXECUTE public.get_db_size_bytes(),
+--               but service_role can.
+-- -----------------------------------------------------------------------------
+-- Guards migration 027's H7 fix (022 granted it to anon/authenticated for the
+-- old supabase-proxy auth flow; 027 revoked it once api-source-health moved
+-- to the service-role key). The size itself must never be publicly readable.
+DO $$
+DECLARE
+    r TEXT;
+BEGIN
+    FOREACH r IN ARRAY ARRAY['anon', 'authenticated'] LOOP
+        IF has_function_privilege(r, 'public.get_db_size_bytes()', 'EXECUTE') THEN
+            RAISE EXCEPTION 'INVARIANT 14 FAILED: % can EXECUTE public.get_db_size_bytes() (migration 027 H7 revoke regressed)', r;
+        END IF;
+    END LOOP;
+
+    IF NOT has_function_privilege('service_role', 'public.get_db_size_bytes()', 'EXECUTE') THEN
+        RAISE EXCEPTION 'INVARIANT 14 FAILED: service_role lost EXECUTE on public.get_db_size_bytes() (migration 027 H7)';
+    END IF;
+END $$;
+
+
+-- -----------------------------------------------------------------------------
+-- INVARIANT 15: the bounded RPCs keep their statement_timeout pin
+--               (search_articles, cleanup_old_articles, prune_old_image_urls,
+--               prune_old_content).
+-- -----------------------------------------------------------------------------
+-- Guards migrations 027 (search_articles 3s), 021/033 (cleanup 5min), and
+-- 031/032 (prune pair 5min). proconfig serializes `SET statement_timeout =
+-- '3s'` as an element matching `statement_timeout=%`. A CREATE OR REPLACE
+-- that drops the SET clause would silently remove the DoS bound while
+-- every other invariant stayed green; the check reads the catalog.
+DO $$
+DECLARE
+    fn TEXT;
+BEGIN
+    FOREACH fn IN ARRAY ARRAY[
+        'search_articles',
+        'cleanup_old_articles',
+        'prune_old_image_urls',
+        'prune_old_content'
+    ] LOOP
+        IF NOT EXISTS (
+            SELECT 1
+            FROM pg_catalog.pg_proc p
+            JOIN pg_catalog.pg_namespace n ON n.oid = p.pronamespace
+            WHERE n.nspname = 'public'
+              AND p.proname = fn
+              AND EXISTS (
+                  SELECT 1
+                  FROM unnest(COALESCE(p.proconfig, ARRAY[]::text[])) AS c
+                  WHERE c LIKE 'statement_timeout=%'
+              )
+        ) THEN
+            RAISE EXCEPTION 'INVARIANT 15 FAILED: public.% has no statement_timeout pin (CREATE OR REPLACE dropped the SET clause?) (migration 027/021/031/032)', fn;
+        END IF;
+    END LOOP;
+END $$;
+
+
+-- -----------------------------------------------------------------------------
+-- INVARIANT 16: bump_backfill_attempts rejects arrays longer than 10000
+--               (C-BATCHCAP) with the documented error.
+-- -----------------------------------------------------------------------------
+-- Guards migrations 027/033. Behavioral, not a substring check: a gate that
+-- keeps the '10000' literal but breaks the comparison would pass a catalog
+-- check. The invariants session is SESSION_USER='postgres', so migration
+-- 033's caller gate passes and the array cap is the only thing under test.
+DO $$
+BEGIN
+    BEGIN
+        PERFORM public.bump_backfill_attempts(
+            ARRAY(SELECT pg_catalog.md5(i::text) FROM pg_catalog.generate_series(1, 10001) AS i),
+            'image'
+        );
+        RAISE EXCEPTION 'INVARIANT 16 FAILED: bump_backfill_attempts accepted 10001 url_hashes; expected the 10000-array cap (C-BATCHCAP regressed)';
+    EXCEPTION WHEN raise_exception THEN
+        -- Only the documented cap error is acceptable; anything else (a
+        -- permission denial, a schema change) must still fail the suite.
+        IF SQLERRM NOT LIKE '%too many url_hashes%' THEN
+            RAISE;
+        END IF;
+    END;
+END $$;
+
+
+-- -----------------------------------------------------------------------------
+-- INVARIANT 17: search_articles OFFSET is capped at 10000 (migration 039).
+-- -----------------------------------------------------------------------------
+-- Behavioral: seed 10,001 matching rows, so an offset of 10000 leaves exactly
+-- one row past the cap. Capped, OFFSET 20000 clamps to 10000 and returns that
+-- one row; uncapped it would skip past all rows and return 0. The 9999/10000
+-- probes confirm the base pagination still behaves (2 rows / 1 row). The seed
+-- rows are deleted afterwards.
+DO $$
+DECLARE
+    rows_at_9999  BIGINT;
+    rows_at_10000 BIGINT;
+    rows_at_20000 BIGINT;
+BEGIN
+    INSERT INTO public.articles (title, url, url_hash, published_at)
+    SELECT 'needle offset-cap seed ' || i,
+           'https://example.com/offset-cap/' || i,
+           pg_catalog.md5('offset-cap:' || i),
+           pg_catalog.now()
+    FROM pg_catalog.generate_series(1, 10001) AS i
+    ON CONFLICT (url_hash) DO NOTHING;
+
+    SELECT count(*) INTO rows_at_9999  FROM public.search_articles('needle', 100, NULL, 9999);
+    SELECT count(*) INTO rows_at_10000 FROM public.search_articles('needle', 100, NULL, 10000);
+    SELECT count(*) INTO rows_at_20000 FROM public.search_articles('needle', 100, NULL, 20000);
+
+    DELETE FROM public.articles WHERE url LIKE 'https://example.com/offset-cap/%';
+
+    IF rows_at_9999 <> 2 OR rows_at_10000 <> 1 THEN
+        RAISE EXCEPTION 'INVARIANT 17 FAILED: seeded pagination returned % rows at offset 9999 and % at 10000; expected 2 and 1 (seed or search_articles regressed)', rows_at_9999, rows_at_10000;
+    END IF;
+
+    IF rows_at_20000 <> 1 THEN
+        RAISE EXCEPTION 'INVARIANT 17 FAILED: offset=20000 returned % rows; expected 1 (clamped to the 10000 cap, leaving the single seeded row past it) - OFFSET cap missing (migration 039)', rows_at_20000;
+    END IF;
 END $$;
 
 

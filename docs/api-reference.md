@@ -218,7 +218,7 @@ Full-text search across articles via the `search_articles` RPC.
 |-----------|------|-------------|---------|
 | `q` | string | Search query. **Max 200 characters.** Empty / whitespace / oversized queries return `[]` without a DB call. | `q=artificial intelligence` |
 | `limit` | integer | Max results. Default 20, clamped to **[1, 100]**. | `limit=50` |
-| `offset` | integer | Pagination offset. Negative / NaN values fall back to 0. | `offset=20` |
+| `offset` | integer | Pagination offset. Negative / NaN values fall back to 0; clamped to **[0, 10000]** (mirrors the SQL `OFFSET` cap in migration 039). | `offset=20` |
 | `language` | string | Bare ISO 639-1 content language — **not** PostgREST `eq.` syntax. Omitted or malformed means all languages. | `language=pt` |
 
 #### Response
@@ -393,11 +393,11 @@ environment is absent, and `206` with `{"error": "partial upstream result"}`
 computed over a subset would undercount every field, so the endpoint refuses
 rather than serving wrong numbers.
 
-`api-search` is the exception: it calls the `search_articles` RPC directly
-and passes the upstream status and body through verbatim, carrying the
-search `Cache-Control` (a CDN can therefore cache a 60s error). The RPC is
-anon-GRANTed, so nothing is widened, but its error shape is PostgREST's, not
-the generic one above.
+`api-search` calls the `search_articles` RPC directly rather than the proxy,
+but non-2xx RPC responses get the same generic error body above (status
+preserved); 200 responses pass through unchanged, carrying the search
+`Cache-Control` (a CDN can therefore cache a 60s result). The RPC is
+anon-GRANTed, so nothing is widened.
 
 ### 500 Internal Server Error
 

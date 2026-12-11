@@ -1,4 +1,4 @@
-import { assertEquals, assertStringIncludes } from "@std/assert";
+import { assert, assertEquals, assertStringIncludes } from "@std/assert";
 import { handler, MAX_QUERY_LEN } from "./index.ts";
 
 function setupEnv() {
@@ -257,6 +257,81 @@ Deno.test("offset is forwarded and negatives clamp to 0", async () => {
 
     await handler(new Request("http://localhost/api-search?q=test"));
     assertEquals(JSON.parse(capturedBody!).result_offset, 0);
+  } finally {
+    globalThis.fetch = originalFetch;
+    tearDownEnv(originalUrl, originalKey);
+  }
+});
+
+Deno.test("offset is clamped to MAX_OFFSET (10000)", async () => {
+  const originalUrl = Deno.env.get("SUPABASE_URL");
+  const originalKey = Deno.env.get("SUPABASE_ANON_KEY");
+  const originalFetch = globalThis.fetch;
+  let capturedBody: string | undefined;
+  try {
+    setupEnv();
+    globalThis.fetch = async (
+      input: string | URL | Request,
+      init?: RequestInit,
+    ) => {
+      if (init?.body) capturedBody = init.body as string;
+      else if (input instanceof Request) capturedBody = await input.text();
+      return new Response("[]", { status: 200 });
+    };
+    await handler(new Request("http://localhost/api-search?q=test&offset=20000"));
+    assertEquals(JSON.parse(capturedBody!).result_offset, 10000);
+
+    // Above INT max: must be clamped, never forwarded (would hit SQLSTATE 22003).
+    await handler(new Request("http://localhost/api-search?q=test&offset=3000000000"));
+    assertEquals(JSON.parse(capturedBody!).result_offset, 10000);
+  } finally {
+    globalThis.fetch = originalFetch;
+    tearDownEnv(originalUrl, originalKey);
+  }
+});
+
+Deno.test("upstream error body is masked, status preserved, response not cached", async () => {
+  const originalUrl = Deno.env.get("SUPABASE_URL");
+  const originalKey = Deno.env.get("SUPABASE_ANON_KEY");
+  const originalFetch = globalThis.fetch;
+  try {
+    setupEnv();
+    globalThis.fetch = () =>
+      Promise.resolve(
+        new Response('{"code":"22003","message":"integer out of range"}', {
+          status: 400,
+        }),
+      );
+    const res = await handler(
+      new Request("http://localhost/api-search?q=test&offset=3000000000"),
+    );
+    assertEquals(res.status, 400);
+    const body = await res.json();
+    assertEquals(body.error, "upstream error");
+    assert(!JSON.stringify(body).includes("22003"));
+    assert(!JSON.stringify(body).includes("integer out of range"));
+    // Like the other endpoints: errors carry no Cache-Control.
+    assertEquals(res.headers.get("Cache-Control"), null);
+    assertEquals(res.headers.get("Access-Control-Allow-Origin"), "*");
+  } finally {
+    globalThis.fetch = originalFetch;
+    tearDownEnv(originalUrl, originalKey);
+  }
+});
+
+Deno.test("upstream 500 is masked with a generic body", async () => {
+  const originalUrl = Deno.env.get("SUPABASE_URL");
+  const originalKey = Deno.env.get("SUPABASE_ANON_KEY");
+  const originalFetch = globalThis.fetch;
+  try {
+    setupEnv();
+    globalThis.fetch = () =>
+      Promise.resolve(
+        new Response("PostgREST error: relation does not exist", { status: 500 }),
+      );
+    const res = await handler(new Request("http://localhost/api-search?q=test"));
+    assertEquals(res.status, 500);
+    assertEquals((await res.json()).error, "upstream error");
   } finally {
     globalThis.fetch = originalFetch;
     tearDownEnv(originalUrl, originalKey);

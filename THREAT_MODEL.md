@@ -383,10 +383,13 @@ rather than line numbers so this stays accurate as code moves.
    just length), or operator-injection becomes a real disclosure/oracle vector.
    `ProxyConfig.paramValidators` exists for exactly this: endpoints validate their
    filter values so a malformed value is dropped before the upstream DB round-trip.
-   All `supabase-proxy` endpoints return a **generic** error body (never the
-   raw upstream PostgREST error); `api-search` bypasses the proxy and passes
-   the RPC's status and body through verbatim (the RPC is anon-GRANTed, so
-   nothing widens), — `api-source-health` accepts each of `id`/`slug`/`is_active`
+   All `supabase-proxy` endpoints return a **generic** error body for
+   non-2xx upstream responses (status preserved), and so does `api-search`,
+   which bypasses the proxy and calls the `search_articles` RPC directly: it
+   masks non-2xx bodies with the same generic error (200 passes through, the
+   RPC being anon-GRANTed so nothing widens) and caps `result_offset` in both
+   SQL (migration 039) and the Edge Function,
+   `api-source-health` accepts each of `id`/`slug`/`is_active`
    only as a single `eq.` value (it queries as service_role, and a `neq.` or
    `in.(…)` filter is a near-full fleet query that a fresh value per request
    would keep out of the cache),
