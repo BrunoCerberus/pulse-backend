@@ -160,11 +160,12 @@ END $$;
 --   either - it changes CURRENT_USER, not SESSION_USER. So a behavioral
 --   rejection test isn't possible from CI; we assert the two things that matter
 --   via the catalog instead, both privilege-free:
---     (a) every overload of every write function's body carries migration 033's
---         complete gate: the request.jwt.claims read, the service_role role
---         comparison, AND the postgres SESSION_USER bypass. A substring-only
---         check (the old form) passed a second, weaker overload, or a gate
---         that kept the string but broke the logic.
+--     (a) every overload of every write function's body contains migration 033's
+--         three gate fragments: the request.jwt.claims read, the service_role
+--         role comparison, AND the postgres SESSION_USER bypass. These are
+--         fragments, not the gate's runtime logic (behavioral rejection is
+--         impossible here - see above): the old substring-only form passed a
+--         second, weaker overload, or a variant that kept one fragment.
 --     (b) the GRANT boundary, which migration 033 itself calls the actual
 --         load-bearing security: anon + authenticated have no EXECUTE,
 --         service_role does - checked per overload. has_function_privilege()
@@ -422,35 +423,41 @@ END $$;
 -- sensitive column to the TABLE list) would re-open the leak while every other
 -- invariant stayed green. pg_get_function_result renders the RETURNS clause:
 -- 'TABLE(...)' for the explicit projection, 'SETOF articles' for the leak.
+-- Checked per overload: a second overload added later must not regress.
 DO $$
 DECLARE
     fn_oid OID;
     result TEXT;
 BEGIN
-    SELECT p.oid INTO fn_oid
-    FROM pg_catalog.pg_proc p
-    JOIN pg_catalog.pg_namespace n ON n.oid = p.pronamespace
-    WHERE n.nspname = 'public' AND p.proname = 'search_articles'
-    ORDER BY p.oid
-    LIMIT 1;
-
-    IF fn_oid IS NULL THEN
+    IF NOT EXISTS (
+        SELECT 1
+        FROM pg_catalog.pg_proc p
+        JOIN pg_catalog.pg_namespace n ON n.oid = p.pronamespace
+        WHERE n.nspname = 'public' AND p.proname = 'search_articles'
+    ) THEN
         RAISE EXCEPTION 'INVARIANT 10 FAILED: public.search_articles not found (migration 027/028)';
     END IF;
 
-    IF NOT (SELECT prosecdef FROM pg_catalog.pg_proc WHERE oid = fn_oid) THEN
-        RAISE EXCEPTION 'INVARIANT 10 FAILED: public.search_articles is not SECURITY DEFINER (migration 027)';
-    END IF;
+    FOR fn_oid IN
+        SELECT p.oid
+        FROM pg_catalog.pg_proc p
+        JOIN pg_catalog.pg_namespace n ON n.oid = p.pronamespace
+        WHERE n.nspname = 'public' AND p.proname = 'search_articles'
+    LOOP
+        IF NOT (SELECT prosecdef FROM pg_catalog.pg_proc WHERE oid = fn_oid) THEN
+            RAISE EXCEPTION 'INVARIANT 10 FAILED: public.search_articles is not SECURITY DEFINER (migration 027)';
+        END IF;
 
-    result := pg_catalog.pg_get_function_result(fn_oid);
-    IF result NOT LIKE 'TABLE(%' THEN
-        RAISE EXCEPTION 'INVARIANT 10 FAILED: search_articles no longer returns an explicit TABLE projection (regressed to %?) — possible SETOF leak (migration 027/028 C1)', result;
-    END IF;
-    IF result LIKE '%url_hash%'
-       OR result LIKE '%search_vector%'
-       OR result LIKE '%backfill%' THEN
-        RAISE EXCEPTION 'INVARIANT 10 FAILED: search_articles projection leaks a sensitive column: %', result;
-    END IF;
+        result := pg_catalog.pg_get_function_result(fn_oid);
+        IF result NOT LIKE 'TABLE(%' THEN
+            RAISE EXCEPTION 'INVARIANT 10 FAILED: search_articles no longer returns an explicit TABLE projection (regressed to %?) - possible SETOF leak (migration 027/028 C1)', result;
+        END IF;
+        IF result LIKE '%url_hash%'
+           OR result LIKE '%search_vector%'
+           OR result LIKE '%backfill%' THEN
+            RAISE EXCEPTION 'INVARIANT 10 FAILED: search_articles projection leaks a sensitive column: %', result;
+        END IF;
+    END LOOP;
 END $$;
 
 
@@ -582,19 +589,21 @@ BEGIN
         'prune_old_image_urls',
         'prune_old_content'
     ] LOOP
+        -- Every overload, not just the first: a second overload added by a
+        -- later migration must carry the pin too.
         IF NOT EXISTS (
             SELECT 1
             FROM pg_catalog.pg_proc p
             JOIN pg_catalog.pg_namespace n ON n.oid = p.pronamespace
             WHERE n.nspname = 'public'
               AND p.proname = fn
-              AND EXISTS (
+              AND NOT EXISTS (
                   SELECT 1
                   FROM unnest(COALESCE(p.proconfig, ARRAY[]::text[])) AS c
                   WHERE c LIKE 'statement_timeout=%'
               )
         ) THEN
-            RAISE EXCEPTION 'INVARIANT 15 FAILED: public.% has no statement_timeout pin (CREATE OR REPLACE dropped the SET clause?) (migration 027/021/031/032)', fn;
+            RAISE EXCEPTION 'INVARIANT 15 FAILED: public.% has an overload without a statement_timeout pin (CREATE OR REPLACE dropped the SET clause?) (migration 027/021/031/032)', fn;
         END IF;
     END LOOP;
 END $$;
@@ -630,10 +639,10 @@ END $$;
 -- INVARIANT 17: search_articles OFFSET is capped at 10000 (migration 039).
 -- -----------------------------------------------------------------------------
 -- Behavioral: seed 10,001 matching rows, so an offset of 10000 leaves exactly
--- one row past the cap. Capped, OFFSET 20000 clamps to 10000 and returns that
--- one row; uncapped it would skip past all rows and return 0. The 9999/10000
--- probes confirm the base pagination still behaves (2 rows / 1 row). The seed
--- rows are deleted afterwards.
+-- one row past the cap. Capped, OFFSET 20000 yields an EMPTY page (LIMIT 0):
+-- end of results, never a replay of rows 10000-10019. The 9999/10000 probes
+-- confirm the base pagination still behaves (2 rows / 1 row). The seed rows
+-- are deleted afterwards.
 DO $$
 DECLARE
     rows_at_9999  BIGINT;
@@ -658,8 +667,8 @@ BEGIN
         RAISE EXCEPTION 'INVARIANT 17 FAILED: seeded pagination returned % rows at offset 9999 and % at 10000; expected 2 and 1 (seed or search_articles regressed)', rows_at_9999, rows_at_10000;
     END IF;
 
-    IF rows_at_20000 <> 1 THEN
-        RAISE EXCEPTION 'INVARIANT 17 FAILED: offset=20000 returned % rows; expected 1 (clamped to the 10000 cap, leaving the single seeded row past it) - OFFSET cap missing (migration 039)', rows_at_20000;
+    IF rows_at_20000 <> 0 THEN
+        RAISE EXCEPTION 'INVARIANT 17 FAILED: offset=20000 returned % rows; expected 0 (LIMIT 0 past the 10000 cap - OFFSET cap or empty-page semantics missing, migration 039)', rows_at_20000;
     END IF;
 END $$;
 

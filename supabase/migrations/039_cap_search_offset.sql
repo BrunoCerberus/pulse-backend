@@ -6,17 +6,21 @@
 -- out-of-range error (SQLSTATE 22003), and a 3s `statement_timeout`
 -- cancellation surfaced the 57014 body. Two fixes ship together:
 --
---   1) SQL cap (this migration). `OFFSET LEAST(GREATEST(..., 0), 10000)`
---      clamps the offset to [0, 10000]. The cap must live here: anon holds
---      EXECUTE on `search_articles`, so an Edge-only cap would be bypassable.
---      Cost-wise this is hardening, not an amplifier - `ts_rank` is not
---      index-backed, so every matching row is ranked regardless of offset;
---      the dominant cost (query breadth) is already reachable at offset=0
---      and bounded by the 3s timeout.
---   2) Edge cap (api-search `parseOffset`) + generic error masking for
---      non-2xx RPC responses, closing the 22003 overflow path before it
---      reaches PostgREST and keeping the "proxy narrows, never widens"
---      uniformity the other endpoints hold.
+--   1) SQL cap (this migration). `OFFSET` is clamped to [0, 10000], and any
+--      offset above the cap yields an EMPTY page via `LIMIT 0`. Both matter:
+--      the cap bounds the sort (hardening, not an amplifier - `ts_rank` is
+--      not index-backed, so every matching row is ranked regardless of
+--      offset; query breadth is the real cost driver, already reachable at
+--      offset=0 and bounded by the 3s timeout), and the empty page is what a
+--      client paging by offset needs to detect "end of results" - clamping
+--      alone would make offset 10020, 10040, ... keep replaying rows
+--      10000-10019 instead of signalling the end. The cap must live here:
+--      anon holds EXECUTE on `search_articles`, so an Edge-only cap would be
+--      bypassable.
+--   2) Edge cap (api-search): offsets above the cap return the same empty
+--      page without a DB round-trip, closing the 22003 overflow path
+--      (offset > INT max) before it reaches PostgREST and keeping the
+--      "proxy narrows, never widens" uniformity the other endpoints hold.
 --
 -- The signature is unchanged (CREATE OR REPLACE), so the 036 REVOKE/GRANT
 -- boundary and every caller (iOS "load more", api-search) are untouched.
@@ -85,7 +89,8 @@ BEGIN
                  pg_catalog.plainto_tsquery('english', search_query)
              ) DESC,
              a.published_at DESC
-    LIMIT LEAST(result_limit, 100)
+    LIMIT CASE WHEN COALESCE(result_offset, 0) > 10000 THEN 0
+               ELSE LEAST(result_limit, 100) END
     OFFSET LEAST(GREATEST(COALESCE(result_offset, 0), 0), 10000);
 END;
 $$ LANGUAGE plpgsql

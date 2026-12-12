@@ -235,8 +235,9 @@ articles`), capped at `result_limit = 100`. Rejects empty / whitespace /
 the corpus only - ranking still uses the `english` text-search config,
 because `articles.search_vector` is a GENERATED column built with it.
 `result_offset` (also 036, default 0) paginates and is clamped to
-`[0, 10000]` in SQL (migration 039), so a deep offset can never skip past
-the whole corpus; the Edge Function caps `offset` to the same value.
+`[0, 10000]` in SQL (migration 039): offsets above the cap return an empty
+page (end of results) instead of replaying page 10000-10019. The Edge
+Function answers past-cap offsets the same way, without a DB call.
 
 **Granted to:** `anon, authenticated, service_role`.
 

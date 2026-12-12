@@ -218,7 +218,7 @@ Full-text search across articles via the `search_articles` RPC.
 |-----------|------|-------------|---------|
 | `q` | string | Search query. **Max 200 characters.** Empty / whitespace / oversized queries return `[]` without a DB call. | `q=artificial intelligence` |
 | `limit` | integer | Max results. Default 20, clamped to **[1, 100]**. | `limit=50` |
-| `offset` | integer | Pagination offset. Negative / NaN values fall back to 0; clamped to **[0, 10000]** (mirrors the SQL `OFFSET` cap in migration 039). | `offset=20` |
+| `offset` | integer | Pagination offset. Negative / NaN values fall back to 0. Offsets above **[10000]** return an empty page (end of results) without a DB call, mirroring the SQL `OFFSET` cap in migration 039. | `offset=20` |
 | `language` | string | Bare ISO 639-1 content language — **not** PostgREST `eq.` syntax. Omitted or malformed means all languages. | `language=pt` |
 
 #### Response

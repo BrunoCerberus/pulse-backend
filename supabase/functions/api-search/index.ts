@@ -8,15 +8,17 @@
  * - `q` - search query (required; length-capped at MAX_QUERY_LEN)
  * - `limit` - results to return (default 20, max 100, min 1)
  * - `offset` - results to skip, for pagination (default 0, capped at 10000;
- *   mirrors the SQL OFFSET cap in migration 039)
+ *   mirrors the SQL OFFSET cap in migration 039). Offsets past the cap return
+ *   an empty page (end of results) without a DB round-trip, so clients can
+ *   stop paging on an empty array instead of seeing page 10000-10019 replayed
  * - `language` - ISO 639-1 content language (e.g. `en`); omitted or
  *   malformed means "all languages"
  *
  * ## Response
  * JSON array of matching articles ranked by relevance. Empty array for
- * empty/whitespace/oversized queries. Unsuccessful upstream responses get a
- * generic `{"error":"upstream error"}` body (status preserved); 200 responses
- * pass through unchanged.
+ * empty/whitespace/oversized queries and for offsets past the cap. Unsuccessful
+ * upstream responses get a generic `{"error":"upstream error"}` body (status
+ * preserved); 200 responses pass through unchanged.
  *
  * ## Caching
  * Cache-Control: 1 minute, private (per-query results must not linger in
@@ -52,6 +54,18 @@ function parseOffset(raw: string | null): number {
 }
 
 /**
+ * True when the caller paged past MAX_OFFSET. Such a request is "end of
+ * results", not "replay page 10000-10019": a client that stops paging on an
+ * empty array would otherwise never stop on broad queries. The SQL function
+ * enforces the same semantics (LIMIT 0), so a direct RPC call behaves the
+ * same way.
+ */
+function isOffsetPastCap(raw: string | null): boolean {
+  const parsed = parseInt(raw ?? "", 10);
+  return Number.isFinite(parsed) && parsed > MAX_OFFSET;
+}
+
+/**
  * Content-language filter. Anything that isn't a bare ISO 639-1 code is
  * dropped to `null` (= all languages) rather than rejected: the value also
  * lands in the response cache key, so free-form junk here would let a caller
@@ -82,13 +96,12 @@ export async function handler(req: Request): Promise<Response> {
     const requestUrl = new URL(req.url);
     const query = (requestUrl.searchParams.get("q") || "").trim();
     const limit = parseLimit(requestUrl.searchParams.get("limit"));
-    const offset = parseOffset(requestUrl.searchParams.get("offset"));
+    const rawOffset = requestUrl.searchParams.get("offset");
+    const offset = parseOffset(rawOffset);
     const language = parseLanguage(requestUrl.searchParams.get("language"));
 
-    // Reject empty AND oversized queries with an empty result set — same
-    // shape as the iOS app already handles, no error path needed.
-    if (!query || query.length > MAX_QUERY_LEN) {
-      return new Response(JSON.stringify([]), {
+    const emptyPage = () =>
+      new Response(JSON.stringify([]), {
         status: 200,
         headers: {
           ...corsHeaders,
@@ -96,6 +109,12 @@ export async function handler(req: Request): Promise<Response> {
           "Content-Type": "application/json",
         },
       });
+
+    // Reject empty AND oversized queries with an empty result set - same
+    // shape as the iOS app already handles, no error path needed. Offsets
+    // past the cap get the same empty page: end of results, never a repeat.
+    if (!query || query.length > MAX_QUERY_LEN || isOffsetPastCap(rawOffset)) {
+      return emptyPage();
     }
 
     const rpcUrl = `${supabaseUrl}/rest/v1/rpc/search_articles`;
@@ -119,6 +138,9 @@ export async function handler(req: Request): Promise<Response> {
     // but its raw PostgREST error shape (SQLSTATE, schema names) must not
     // become the endpoint's contract. 200 responses pass through unchanged.
     if (!isUpstreamSuccess(response.status)) {
+      // Release the unread body (and its connection) instead of leaving it
+      // pending until GC - matters when searches time out under load.
+      await response.body?.cancel().catch(() => {});
       return new Response(JSON.stringify({ error: "upstream error" }), {
         status: response.status,
         headers: { ...corsHeaders, "Content-Type": "application/json" },

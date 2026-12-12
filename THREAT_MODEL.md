@@ -295,10 +295,13 @@ rather than line numbers so this stays accurate as code moves.
   027/033 plus `prune_old_image_urls` / `prune_old_content` from 031/032) check
   `request.jwt.claims->>'role'` for `service_role` (or a direct `postgres`
   session) — defence in depth behind the GRANT boundary.
-- **C-SEARCHCAP** — `search_articles` rejects NULL, empty, and >200-char queries
-  and runs under `statement_timeout = '3s'` with an explicit projection.
-  Whitespace trimming (and the whitespace-only rejection) happens one layer
-  up, in the `api-search` Edge Function.
+- **C-SEARCHCAP** - `search_articles` rejects NULL, empty, and >200-char queries,
+  runs under `statement_timeout = '3s'` with an explicit projection, and clamps
+  `result_offset` to `[0, 10000]` (migration 039; offsets past the cap yield an
+  empty page, not a replay of page 10000-10019). `api-search` mirrors the cap in
+  `parseOffset` and answers past-cap offsets with the same empty page without a
+  DB round-trip. Whitespace trimming (and the whitespace-only rejection) happens
+  one layer up, in the `api-search` Edge Function.
 - **C-BATCHCAP** — `bump_backfill_attempts` rejects arrays over 10K entries.
 - **C-WRITEREVOKE** — `articles`/`sources`/`categories` carry a table-level
   `INSERT/UPDATE/DELETE/TRUNCATE` REVOKE (migrations 035 + 037) so the GRANT
@@ -306,11 +309,12 @@ rather than line numbers so this stays accurate as code moves.
   included because RLS never applies to it. (Migration 027's column grants on
   `articles` were SELECT-only, so until 037 RLS was that table's only write
   barrier.)
-- The SQL invariants in `supabase/tests/security_invariants.sql` (11 blocks)
-  assert C-GRANT/C-VIEW/C-DEFINER/C-CALLERGATE/C-SEARCHCAP/C-WRITEREVOKE on every
-  migration run — including the base-table `articles` column grant (not just the
+- The SQL invariants in `supabase/tests/security_invariants.sql` (17 blocks)
+  assert C-GRANT/C-VIEW/C-DEFINER/C-CALLERGATE/C-SEARCHCAP/C-BATCHCAP/C-WRITEREVOKE on every
+  migration run - including the base-table `articles` column grant (not just the
   view), `search_articles`'s bounded projection, RLS on all four anon-reachable
-  tables, and `security_invoker=on` on the two views.
+  tables, `security_invoker=on` on the two views, and behavioral tests for the
+  offset cap, the batch array cap, and the bounded-RPC `statement_timeout` pins.
 
 ### CI / supply-chain controls
 
@@ -387,8 +391,10 @@ rather than line numbers so this stays accurate as code moves.
    non-2xx upstream responses (status preserved), and so does `api-search`,
    which bypasses the proxy and calls the `search_articles` RPC directly: it
    masks non-2xx bodies with the same generic error (200 passes through, the
-   RPC being anon-GRANTed so nothing widens) and caps `result_offset` in both
-   SQL (migration 039) and the Edge Function,
+   RPC being anon-GRANTed so nothing widens) and releases the unread upstream
+   body instead of leaving it pending, and caps `result_offset` in SQL
+   (migration 039): offsets past the cap yield an empty page (end of results)
+   at both the SQL and Edge layers.
    `api-source-health` accepts each of `id`/`slug`/`is_active`
    only as a single `eq.` value (it queries as service_role, and a `neq.` or
    `in.(…)` filter is a near-full fleet query that a fresh value per request

@@ -263,27 +263,44 @@ Deno.test("offset is forwarded and negatives clamp to 0", async () => {
   }
 });
 
-Deno.test("offset is clamped to MAX_OFFSET (10000)", async () => {
+Deno.test("offset at MAX_OFFSET is forwarded; past cap returns empty page without upstream call", async () => {
   const originalUrl = Deno.env.get("SUPABASE_URL");
   const originalKey = Deno.env.get("SUPABASE_ANON_KEY");
   const originalFetch = globalThis.fetch;
   let capturedBody: string | undefined;
+  let fetchCalled = false;
+  const capture = async (
+    input: string | URL | Request,
+    init?: RequestInit,
+  ) => {
+    fetchCalled = true;
+    capturedBody = undefined;
+    if (init?.body) capturedBody = init.body as string;
+    else if (input instanceof Request) capturedBody = await input.text();
+    return new Response("[]", { status: 200 });
+  };
   try {
     setupEnv();
-    globalThis.fetch = async (
-      input: string | URL | Request,
-      init?: RequestInit,
-    ) => {
-      if (init?.body) capturedBody = init.body as string;
-      else if (input instanceof Request) capturedBody = await input.text();
-      return new Response("[]", { status: 200 });
-    };
-    await handler(new Request("http://localhost/api-search?q=test&offset=20000"));
+    globalThis.fetch = capture;
+
+    // Exactly at the cap: forwarded to the RPC (SQL clamps OFFSET to the
+    // same value).
+    await handler(new Request("http://localhost/api-search?q=test&offset=10000"));
     assertEquals(JSON.parse(capturedBody!).result_offset, 10000);
 
-    // Above INT max: must be clamped, never forwarded (would hit SQLSTATE 22003).
-    await handler(new Request("http://localhost/api-search?q=test&offset=3000000000"));
-    assertEquals(JSON.parse(capturedBody!).result_offset, 10000);
+    // Past the cap: end of results. No fetch, no SQLSTATE 22003 path, and no
+    // replay of rows 10000-10019.
+    fetchCalled = false;
+    await handler(new Request("http://localhost/api-search?q=test&offset=10020"));
+    assertEquals(fetchCalled, false);
+
+    fetchCalled = false;
+    const res = await handler(
+      new Request("http://localhost/api-search?q=test&offset=3000000000"),
+    );
+    assertEquals(fetchCalled, false);
+    assertEquals(res.status, 200);
+    assertEquals(await res.json(), []);
   } finally {
     globalThis.fetch = originalFetch;
     tearDownEnv(originalUrl, originalKey);
@@ -294,22 +311,34 @@ Deno.test("upstream error body is masked, status preserved, response not cached"
   const originalUrl = Deno.env.get("SUPABASE_URL");
   const originalKey = Deno.env.get("SUPABASE_ANON_KEY");
   const originalFetch = globalThis.fetch;
+  let cancelled = false;
+  const leakyBody = new ReadableStream({
+    start(controller) {
+      controller.enqueue(new TextEncoder().encode("PostgREST body"));
+      controller.close();
+    },
+    cancel() {
+      cancelled = true;
+    },
+  });
   try {
     setupEnv();
     globalThis.fetch = () =>
       Promise.resolve(
-        new Response('{"code":"22003","message":"integer out of range"}', {
+        new Response(leakyBody, {
           status: 400,
         }),
       );
     const res = await handler(
-      new Request("http://localhost/api-search?q=test&offset=3000000000"),
+      new Request("http://localhost/api-search?q=test"),
     );
     assertEquals(res.status, 400);
     const body = await res.json();
     assertEquals(body.error, "upstream error");
     assert(!JSON.stringify(body).includes("22003"));
     assert(!JSON.stringify(body).includes("integer out of range"));
+    // The unread upstream body must be released, not left pending.
+    assert(cancelled);
     // Like the other endpoints: errors carry no Cache-Control.
     assertEquals(res.headers.get("Cache-Control"), null);
     assertEquals(res.headers.get("Access-Control-Allow-Origin"), "*");
