@@ -406,8 +406,10 @@ jobs:
           # seconds to come back. api-health is the cheapest full-path probe
           # (kong → edge runtime → function) and does not touch the DB.
           for i in $(seq 1 60); do
-            # shellcheck disable=SC2337 # exit code feeds `if`, not a gate; the
-            # curl body is a JSON blob, not a line stream, so no race matters.
+            # shellcheck disable=SC2337 # SC2337's pipefail warning is real
+            # here (grep -q's early exit can SIGPIPE curl), but a lost race
+            # only skips this poll iteration: the loop retries every 5s, so
+            # the pipeline form is tolerable for a readiness probe.
             if curl -sf --max-time 5 http://localhost:54321/functions/v1/api-health 2>/dev/null | grep -q '"status":"ok"'; then
               echo "gateway + functions ready (after $i probe(s))"
               exit 0

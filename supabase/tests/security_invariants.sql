@@ -589,6 +589,16 @@ BEGIN
         'prune_old_image_urls',
         'prune_old_content'
     ] LOOP
+        IF NOT EXISTS (
+            SELECT 1
+            FROM pg_catalog.pg_proc p
+            JOIN pg_catalog.pg_namespace n ON n.oid = p.pronamespace
+            WHERE n.nspname = 'public'
+              AND p.proname = fn
+        ) THEN
+            RAISE EXCEPTION 'INVARIANT 15 FAILED: public.% not found (migration 027/021/031/032)', fn;
+        END IF;
+
         -- Every overload, not just the first: a second overload added by a
         -- later migration must carry the pin too.
         IF EXISTS (

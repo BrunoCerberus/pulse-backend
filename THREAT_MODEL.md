@@ -313,8 +313,9 @@ rather than line numbers so this stays accurate as code moves.
   assert C-GRANT/C-VIEW/C-DEFINER/C-CALLERGATE/C-SEARCHCAP/C-BATCHCAP/C-WRITEREVOKE on every
   migration run - including the base-table `articles` column grant (not just the
   view), `search_articles`'s bounded projection, RLS on all four anon-reachable
-  tables, `security_invoker=on` on the two views, and behavioral tests for the
-  offset cap, the batch array cap, and the bounded-RPC `statement_timeout` pins.
+  tables, `security_invoker=on` on the two views, behavioral tests for the
+  offset cap (INVARIANT 17) and the batch array cap (INVARIANT 16), and a
+  catalog check that the bounded RPCs keep their `statement_timeout` pins.
 
 ### CI / supply-chain controls
 
