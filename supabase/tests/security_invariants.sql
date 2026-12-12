@@ -591,7 +591,7 @@ BEGIN
     ] LOOP
         -- Every overload, not just the first: a second overload added by a
         -- later migration must carry the pin too.
-        IF NOT EXISTS (
+        IF EXISTS (
             SELECT 1
             FROM pg_catalog.pg_proc p
             JOIN pg_catalog.pg_namespace n ON n.oid = p.pronamespace
