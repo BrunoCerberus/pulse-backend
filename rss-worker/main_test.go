@@ -165,7 +165,7 @@ func TestProcessOGImageBackfill_ExtractError(t *testing.T) {
 	}
 }
 
-// --- flushImageUpdates tests ---
+// --- flushUpdates (image path) tests ---
 
 func TestFlushImageUpdates_BatchesAndCallsRPC(t *testing.T) {
 	db := &mockStore{}
@@ -175,8 +175,8 @@ func TestFlushImageUpdates_BatchesAndCallsRPC(t *testing.T) {
 		updates[i] = database.ImageUpdate{URLHash: fmt.Sprintf("h-%d", i), ImageURL: "u"}
 	}
 
-	if err := flushImageUpdates(db, updates); err != nil {
-		t.Fatalf("flushImageUpdates error: %v", err)
+	if err := flushUpdates(updates, db.BatchUpdateArticleImages); err != nil {
+		t.Fatalf("flushUpdates error: %v", err)
 	}
 	if got := len(db.batchedImages); got != 120 {
 		t.Errorf("batched count = %d, want 120", got)
@@ -185,8 +185,8 @@ func TestFlushImageUpdates_BatchesAndCallsRPC(t *testing.T) {
 
 func TestFlushImageUpdates_EmptyIsNoop(t *testing.T) {
 	db := &mockStore{batchImagesErr: errors.New("should not be called")}
-	if err := flushImageUpdates(db, nil); err != nil {
-		t.Errorf("flushImageUpdates(nil) error: %v", err)
+	if err := flushUpdates(nil, db.BatchUpdateArticleImages); err != nil {
+		t.Errorf("flushUpdates(nil) error: %v", err)
 	}
 	if len(db.batchedImages) != 0 {
 		t.Errorf("expected no RPC call on empty input, got %+v", db.batchedImages)
@@ -195,7 +195,7 @@ func TestFlushImageUpdates_EmptyIsNoop(t *testing.T) {
 
 func TestFlushImageUpdates_PropagatesBatchError(t *testing.T) {
 	db := &mockStore{batchImagesErr: errors.New("boom")}
-	err := flushImageUpdates(db, []database.ImageUpdate{{URLHash: "h-1", ImageURL: "u"}})
+	err := flushUpdates([]database.ImageUpdate{{URLHash: "h-1", ImageURL: "u"}}, db.BatchUpdateArticleImages)
 	if err == nil {
 		t.Fatal("expected error, got nil")
 	}
@@ -318,7 +318,7 @@ func TestProcessContentBackfill_AppliesPerSourceCap(t *testing.T) {
 	}
 }
 
-// --- flushContentUpdates tests ---
+// --- flushUpdates (content path) tests ---
 
 func TestFlushContentUpdates_BatchesAndCallsRPC(t *testing.T) {
 	db := &mockStore{}
@@ -328,8 +328,8 @@ func TestFlushContentUpdates_BatchesAndCallsRPC(t *testing.T) {
 		updates[i] = database.ContentUpdate{URLHash: fmt.Sprintf("h-%d", i), Content: "body"}
 	}
 
-	if err := flushContentUpdates(db, updates); err != nil {
-		t.Fatalf("flushContentUpdates error: %v", err)
+	if err := flushUpdates(updates, db.BatchUpdateArticleContent); err != nil {
+		t.Fatalf("flushUpdates error: %v", err)
 	}
 	if got := len(db.batchedContent); got != 120 {
 		t.Errorf("batched count = %d, want 120", got)
@@ -338,8 +338,8 @@ func TestFlushContentUpdates_BatchesAndCallsRPC(t *testing.T) {
 
 func TestFlushContentUpdates_EmptyIsNoop(t *testing.T) {
 	db := &mockStore{batchContentErr: errors.New("should not be called")}
-	if err := flushContentUpdates(db, nil); err != nil {
-		t.Errorf("flushContentUpdates(nil) error: %v", err)
+	if err := flushUpdates(nil, db.BatchUpdateArticleContent); err != nil {
+		t.Errorf("flushUpdates(nil) error: %v", err)
 	}
 	if len(db.batchedContent) != 0 {
 		t.Errorf("expected no RPC call on empty input, got %+v", db.batchedContent)
@@ -348,7 +348,7 @@ func TestFlushContentUpdates_EmptyIsNoop(t *testing.T) {
 
 func TestFlushContentUpdates_PropagatesBatchError(t *testing.T) {
 	db := &mockStore{batchContentErr: errors.New("boom")}
-	err := flushContentUpdates(db, []database.ContentUpdate{{URLHash: "h-1", Content: "body"}})
+	err := flushUpdates([]database.ContentUpdate{{URLHash: "h-1", Content: "body"}}, db.BatchUpdateArticleContent)
 	if err == nil {
 		t.Fatal("expected error, got nil")
 	}
@@ -407,7 +407,6 @@ func TestProcessSource_Success(t *testing.T) {
 		Slug:     "test-source",
 		FeedURL:  webServer.URL + "/feed",
 		Language: "en",
-		IsActive: true,
 	}
 
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
@@ -445,7 +444,6 @@ func TestProcessSource_ParseError(t *testing.T) {
 		Name:     "Bad Source",
 		FeedURL:  webServer.URL,
 		Language: "en",
-		IsActive: true,
 	}
 
 	ctx := context.Background()
@@ -505,7 +503,6 @@ func TestProcessSource_InsertError(t *testing.T) {
 		Slug:     "error-source",
 		FeedURL:  webServer.URL + "/feed",
 		Language: "en",
-		IsActive: true,
 	}
 
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
@@ -673,7 +670,7 @@ func TestRunFetch_Success(t *testing.T) {
 
 	db := &mockStore{
 		sources: []models.Source{
-			{ID: "src-1", Name: "Test Source", FeedURL: webServer.URL + "/feed", Language: "en", IsActive: true},
+			{ID: "src-1", Name: "Test Source", FeedURL: webServer.URL + "/feed", Language: "en"},
 		},
 		fetchLog:     &models.FetchLog{ID: "log-1", Status: "running", Errors: []string{}},
 		insertResult: 1,
@@ -751,8 +748,8 @@ func TestRunFetch_MultipleSources(t *testing.T) {
 
 	db := &mockStore{
 		sources: []models.Source{
-			{ID: "src-1", Name: "Source 1", FeedURL: webServer.URL + "/feed1", Language: "en", IsActive: true},
-			{ID: "src-2", Name: "Source 2", FeedURL: webServer.URL + "/feed2", Language: "en", IsActive: true},
+			{ID: "src-1", Name: "Source 1", FeedURL: webServer.URL + "/feed1", Language: "en"},
+			{ID: "src-2", Name: "Source 2", FeedURL: webServer.URL + "/feed2", Language: "en"},
 		},
 		fetchLog:     &models.FetchLog{ID: "log-1", Status: "running", Errors: []string{}},
 		insertResult: 1,
@@ -775,7 +772,7 @@ func TestRunFetch_SourceParseError(t *testing.T) {
 
 	db := &mockStore{
 		sources: []models.Source{
-			{ID: "src-1", Name: "Bad Source", FeedURL: webServer.URL, Language: "en", IsActive: true},
+			{ID: "src-1", Name: "Bad Source", FeedURL: webServer.URL, Language: "en"},
 		},
 		fetchLog: &models.FetchLog{ID: "log-1", Status: "running", Errors: []string{}},
 	}
@@ -853,12 +850,10 @@ func TestNextCircuitOpenUntil(t *testing.T) {
 func TestBuildSourceFetchState_SuccessResetsCircuit(t *testing.T) {
 	now := time.Date(2026, 1, 1, 12, 0, 0, 0, time.UTC)
 	oldETag := `"old"`
-	pastTrip := now.Add(-1 * time.Hour)
 	source := models.Source{
 		ID:                  "src-1",
 		ETag:                &oldETag,
 		ConsecutiveFailures: 3,
-		CircuitOpenUntil:    &pastTrip,
 	}
 	result := models.FetchResult{
 		Source:       source,
@@ -1231,7 +1226,6 @@ func TestProcessSource_NotModified(t *testing.T) {
 		Name:     "Test",
 		FeedURL:  feedServer.URL,
 		Language: "en",
-		IsActive: true,
 		ETag:     &etag,
 	}
 
@@ -1260,7 +1254,7 @@ func TestRunFetch_BatchUpdateStateError(t *testing.T) {
 
 	db := &mockStore{
 		sources: []models.Source{
-			{ID: "src-1", Name: "S1", FeedURL: feedServer.URL, Language: "en", IsActive: true},
+			{ID: "src-1", Name: "S1", FeedURL: feedServer.URL, Language: "en"},
 		},
 		fetchLog:         &models.FetchLog{ID: "log-1", Status: "running", Errors: []string{}},
 		updateSourcesErr: errors.New("batch state update failed"),
@@ -1292,8 +1286,8 @@ func TestRunFetch_PartialFailure(t *testing.T) {
 
 	db := &mockStore{
 		sources: []models.Source{
-			{ID: "src-good", Name: "Good", FeedURL: webServer.URL + "/good", Language: "en", IsActive: true},
-			{ID: "src-bad", Name: "Bad", FeedURL: webServer.URL + "/bad", Language: "en", IsActive: true},
+			{ID: "src-good", Name: "Good", FeedURL: webServer.URL + "/good", Language: "en"},
+			{ID: "src-bad", Name: "Bad", FeedURL: webServer.URL + "/bad", Language: "en"},
 		},
 		fetchLog:     &models.FetchLog{ID: "log-1", Status: "running", Errors: []string{}},
 		insertResult: 1,
@@ -1420,7 +1414,7 @@ func TestRunFetch_SourceNotModified(t *testing.T) {
 	etag := `"v1"`
 	db := &mockStore{
 		sources: []models.Source{
-			{ID: "src-1", Name: "S1", FeedURL: feedServer.URL, Language: "en", IsActive: true, ETag: &etag},
+			{ID: "src-1", Name: "S1", FeedURL: feedServer.URL, Language: "en", ETag: &etag},
 		},
 		fetchLog: &models.FetchLog{ID: "log-1", Status: "running", Errors: []string{}},
 	}
@@ -1568,7 +1562,7 @@ func TestRunFetch_RecoversFromPanic(t *testing.T) {
 
 	db := &mockStore{
 		sources: []models.Source{
-			{ID: "src-1", Name: "s1", FeedURL: webServer.URL, Language: "en", IsActive: true},
+			{ID: "src-1", Name: "s1", FeedURL: webServer.URL, Language: "en"},
 		},
 		fetchLog:    &models.FetchLog{ID: "log-1", Status: "running", Errors: []string{}},
 		insertPanic: "boom",

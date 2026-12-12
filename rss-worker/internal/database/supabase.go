@@ -106,7 +106,10 @@ type ImageUpdate struct {
 	ImageURL string `json:"image_url"`
 }
 
-const batchSize = 50
+// BatchSize is the chunk size for PostgREST batch writes (article inserts
+// and backfill flushes). 50 keeps the JSON payload comfortably under
+// PostgREST/Supabase limits.
+const BatchSize = 50
 
 // InsertArticles inserts multiple articles in batches via POST with JSON arrays.
 // Uses PostgREST's on_conflict=url_hash with ignore-duplicates to handle deduplication.
@@ -122,11 +125,11 @@ func (c *Client) InsertArticles(articles []*models.Article) (inserted int, skipp
 		allHashes[a.URLHash] = a
 	}
 
-	// Insert in batches of batchSize
+	// Insert in batches of BatchSize
 	insertedHashes := make(map[string]struct{})
 	var batchErrors []error
-	for i := 0; i < len(articles); i += batchSize {
-		end := i + batchSize
+	for i := 0; i < len(articles); i += BatchSize {
+		end := i + BatchSize
 		if end > len(articles) {
 			end = len(articles)
 		}
@@ -577,21 +580,19 @@ func readErrorBody(resp *http.Response) string {
 }
 
 // ArticleForBackfill represents minimal article data needed for og:image backfill.
-// Only the fields required for fetching and comparing images are included
-// to minimize data transfer from the database.
+// Only the fields required for fetching images are included to minimize data
+// transfer from the database.
 type ArticleForBackfill struct {
-	URLHash      string  `json:"url_hash"`      // SHA256 hash of URL, used as unique identifier
-	URL          string  `json:"url"`           // Original article URL to fetch og:image from
-	ImageURL     *string `json:"image_url"`     // Current image URL (may be low-res or nil)
-	ThumbnailURL *string `json:"thumbnail_url"` // Original RSS thumbnail for comparison
+	URLHash  string  `json:"url_hash"`  // SHA256 hash of URL, used as unique identifier
+	URL      string  `json:"url"`       // Original article URL to fetch og:image from
+	ImageURL *string `json:"image_url"` // Current image URL (may be low-res or nil)
 }
 
 // ArticleForContentBackfill represents minimal article data needed for content extraction.
 // Only the fields required for fetching article content are included.
 type ArticleForContentBackfill struct {
-	URLHash string  `json:"url_hash"` // SHA256 hash of URL, used as unique identifier
-	URL     string  `json:"url"`      // Original article URL to extract content from
-	Content *string `json:"content"`  // Current content (nil or empty for backfill candidates)
+	URLHash string `json:"url_hash"` // SHA256 hash of URL, used as unique identifier
+	URL     string `json:"url"`      // Original article URL to extract content from
 
 	// SourceID keys the backfill's per-source byte budget (C-LIMITS).
 	SourceID string `json:"source_id"`
@@ -634,7 +635,7 @@ func (c *Client) GetArticlesNeedingOGImage(limit, maxAttempts, cooldownHours, ma
 		andClauses += ",created_at.gte." + ageCutoff
 	}
 	filter := "and=(" + andClauses + ")"
-	url := fmt.Sprintf("%s/articles?select=url_hash,url,image_url,thumbnail_url&%s&limit=%d", c.baseURL, filter, limit)
+	url := fmt.Sprintf("%s/articles?select=url_hash,url,image_url&%s&limit=%d", c.baseURL, filter, limit)
 
 	req, err := http.NewRequest("GET", url, nil)
 	if err != nil {
@@ -682,7 +683,7 @@ func (c *Client) GetArticlesNeedingContent(limit, maxAttempts, cooldownHours, ma
 		andClauses += ",created_at.gte." + ageCutoff
 	}
 	filter := "and=(" + andClauses + ")"
-	url := fmt.Sprintf("%s/articles?select=url_hash,url,content,source_id,sources(max_content_length)&%s&limit=%d", c.baseURL, filter, limit)
+	url := fmt.Sprintf("%s/articles?select=url_hash,url,source_id,sources(max_content_length)&%s&limit=%d", c.baseURL, filter, limit)
 
 	req, err := http.NewRequest("GET", url, nil)
 	if err != nil {

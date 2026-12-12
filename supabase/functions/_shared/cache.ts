@@ -43,6 +43,17 @@ export const CacheDurations = {
    * Private cache with 1 minute TTL for repeated searches.
    */
   SEARCH: "private, max-age=60", // 1 minute
+
+  /**
+   * Source health: fleet-wide fetch status, polled by the watchdog and
+   * dashboards. 1 minute matches the in-memory cache TTL.
+   */
+  SOURCE_HEALTH: "public, max-age=60", // 1 minute
+
+  /**
+   * Health: cheap liveness probe, must not be cached anywhere.
+   */
+  HEALTH: "no-store",
 } as const;
 
 /**

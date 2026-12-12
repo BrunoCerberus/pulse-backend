@@ -365,12 +365,12 @@ type enrichStats struct {
 
 // enrichWithOGImages fetches og:image for each article in parallel.
 // Uses a worker pool to avoid overwhelming servers.
-func (p *Parser) enrichWithOGImages(ctx context.Context, articles []*models.Article) enrichStats {
+func (p *Parser) enrichWithOGImages(ctx context.Context, articles []*models.Article) {
 	logger.Infof("[OG] Starting og:image enrichment for %d articles", len(articles))
 
 	if len(articles) == 0 {
 		logger.Debugf("[OG] No articles to process")
-		return enrichStats{}
+		return
 	}
 
 	const maxWorkers = 5
@@ -412,7 +412,6 @@ func (p *Parser) enrichWithOGImages(ctx context.Context, articles []*models.Arti
 	wg.Wait()
 	stats := enrichStats{Success: int(success.Load()), Failed: int(failed.Load())}
 	logger.Infof("[OG] Completed og:image enrichment: success=%d, failed=%d", stats.Success, stats.Failed)
-	return stats
 }
 
 // fetchOGImageForArticle fetches the og:image for a single article
@@ -439,7 +438,7 @@ func (p *Parser) fetchOGImageForArticle(ctx context.Context, article *models.Art
 // enrichWithContent extracts full article content for articles that don't have it.
 // contentCap is the effective per-source content length cap (runes) applied
 // after extraction; passed in from ParseFeed so all workers use the same value.
-func (p *Parser) enrichWithContent(ctx context.Context, articles []*models.Article, contentCap int) enrichStats {
+func (p *Parser) enrichWithContent(ctx context.Context, articles []*models.Article, contentCap int) {
 	var needsContent []*models.Article
 	for _, article := range articles {
 		if article.Content == nil || *article.Content == "" {
@@ -449,7 +448,7 @@ func (p *Parser) enrichWithContent(ctx context.Context, articles []*models.Artic
 
 	if len(needsContent) == 0 {
 		logger.Debugf("[CONTENT] All articles have content from RSS")
-		return enrichStats{}
+		return
 	}
 
 	logger.Infof("[CONTENT] Starting content extraction for %d articles", len(needsContent))
@@ -493,7 +492,6 @@ func (p *Parser) enrichWithContent(ctx context.Context, articles []*models.Artic
 	wg.Wait()
 	stats := enrichStats{Success: int(success.Load()), Failed: int(failed.Load())}
 	logger.Infof("[CONTENT] Completed content extraction: success=%d, failed=%d", stats.Success, stats.Failed)
-	return stats
 }
 
 // fetchContentForArticle extracts content for a single article. contentCap is

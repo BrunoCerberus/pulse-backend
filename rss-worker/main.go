@@ -595,18 +595,13 @@ func runCleanup(ctx context.Context, db Store, cfg *config.Config) {
 	}
 }
 
-// imageFlushBatchSize is the chunk size used when flushing queued image
-// updates via the batch RPC. 50 mirrors the article-insert batch and keeps
-// the JSON payload comfortably under PostgREST/Supabase limits.
-const imageFlushBatchSize = 50
-
 // runOGImageBackfill fetches og:image URLs for articles missing high-res
 // images and writes them via a single batched RPC at the end of the run.
 //
 // Per-article extractions are concurrent via the generic backfill runner;
 // each successful extraction enqueues an ImageUpdate to an in-memory slice
 // rather than issuing a per-row PATCH. The slice is flushed in chunks of
-// imageFlushBatchSize after the worker pool drains — turning ~500
+// database.BatchSize after the worker pool drains - turning ~500
 // single-row UPDATEs per run into ~10 RPC calls.
 //
 // imagePruneDays caps how old a candidate article can be. It must match
@@ -649,7 +644,7 @@ func runOGImageBackfill(ctx context.Context, db Store, imagePruneDays int) error
 	// partial progress is more valuable than none. Articles whose writes fail
 	// here keep `image_url IS NULL` and resurface in the next run's candidate
 	// set, so there's no risk of permanent loss.
-	if flushErr := flushImageUpdates(db, pending); flushErr != nil {
+	if flushErr := flushUpdates(pending, db.BatchUpdateArticleImages); flushErr != nil {
 		logger.Warnf("Failed to flush og:image updates (%d queued): %v", len(pending), flushErr)
 	} else if len(pending) > 0 {
 		logger.Infof("Flushed %d og:image updates", len(pending))
@@ -690,30 +685,25 @@ func processOGImageBackfill(ctx context.Context, ogExtractor *parser.OGImageExtr
 	return true
 }
 
-// flushImageUpdates writes the queued image updates via BatchUpdateArticleImages
-// in chunks of imageFlushBatchSize. Per-batch errors are accumulated and
-// returned together so one bad batch doesn't drop the rest.
-func flushImageUpdates(db Store, updates []database.ImageUpdate) error {
+// flushUpdates writes queued updates in chunks of database.BatchSize,
+// accumulating per-batch errors so one bad chunk doesn't drop the rest.
+// `flush` is the batch RPC (image or content updates).
+func flushUpdates[T any](updates []T, flush func([]T) error) error {
 	if len(updates) == 0 {
 		return nil
 	}
 	var errs []error
-	for i := 0; i < len(updates); i += imageFlushBatchSize {
-		end := i + imageFlushBatchSize
+	for i := 0; i < len(updates); i += database.BatchSize {
+		end := i + database.BatchSize
 		if end > len(updates) {
 			end = len(updates)
 		}
-		if err := db.BatchUpdateArticleImages(updates[i:end]); err != nil {
+		if err := flush(updates[i:end]); err != nil {
 			errs = append(errs, fmt.Errorf("batch %d-%d: %w", i, end, err))
 		}
 	}
 	return errors.Join(errs...)
 }
-
-// contentFlushBatchSize chunks the post-pool content flush. 50 mirrors the
-// image flush; content payloads are larger (text bodies), but jsonb_to_recordset
-// handles them comfortably and 50 keeps the request body well within limits.
-const contentFlushBatchSize = 50
 
 // runContentBackfill extracts full article content for articles that are
 // missing the content field and writes the results via the batch RPC at
@@ -790,7 +780,7 @@ func runContentBackfill(ctx context.Context, db Store, contentPruneDays int) err
 	// Flush whatever was queued even on error/cancel — same rationale as the
 	// image backfill: partial progress beats none, and unflushed articles
 	// resurface in the next run's candidate set naturally.
-	if flushErr := flushContentUpdates(db, pending); flushErr != nil {
+	if flushErr := flushUpdates(pending, db.BatchUpdateArticleContent); flushErr != nil {
 		logger.Warnf("Failed to flush content updates (%d queued): %v", len(pending), flushErr)
 	} else if len(pending) > 0 {
 		logger.Infof("Flushed %d content updates", len(pending))
@@ -835,25 +825,4 @@ func processContentBackfill(ctx context.Context, contentExtractor *parser.Conten
 	}
 	articleLog.Info("backfill_queued", "chars", len(content))
 	return true
-}
-
-// flushContentUpdates writes the queued content updates via
-// BatchUpdateArticleContent in chunks of contentFlushBatchSize. Per-batch
-// errors are accumulated and returned together so one bad batch doesn't
-// drop the rest.
-func flushContentUpdates(db Store, updates []database.ContentUpdate) error {
-	if len(updates) == 0 {
-		return nil
-	}
-	var errs []error
-	for i := 0; i < len(updates); i += contentFlushBatchSize {
-		end := i + contentFlushBatchSize
-		if end > len(updates) {
-			end = len(updates)
-		}
-		if err := db.BatchUpdateArticleContent(updates[i:end]); err != nil {
-			errs = append(errs, fmt.Errorf("batch %d-%d: %w", i, end, err))
-		}
-	}
-	return errors.Join(errs...)
 }

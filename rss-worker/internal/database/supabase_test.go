@@ -92,8 +92,8 @@ func TestNewClient_RefusesRedirect(t *testing.T) {
 
 func TestGetActiveSources_Success(t *testing.T) {
 	expectedSources := []models.Source{
-		{ID: "src-1", Name: "BBC News", FeedURL: "https://bbc.com/feed", IsActive: true},
-		{ID: "src-2", Name: "TechCrunch", FeedURL: "https://techcrunch.com/feed", IsActive: true},
+		{ID: "src-1", Name: "BBC News", FeedURL: "https://bbc.com/feed"},
+		{ID: "src-2", Name: "TechCrunch", FeedURL: "https://techcrunch.com/feed"},
 	}
 
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -151,8 +151,8 @@ func TestGetActiveSources_Success(t *testing.T) {
 func TestGetActiveSources_FiltersByInterval(t *testing.T) {
 	recentFetch := time.Now().Add(-1 * time.Hour) // 1 hour ago
 	allSources := []models.Source{
-		{ID: "src-1", Name: "Fresh", IsActive: true, FetchIntervalHours: 2},                             // nil LastFetched → should fetch
-		{ID: "src-2", Name: "Recent", IsActive: true, FetchIntervalHours: 6, LastFetched: &recentFetch}, // 1h ago, interval=6h → skip
+		{ID: "src-1", Name: "Fresh", FetchIntervalHours: 2},                             // nil LastFetched → should fetch
+		{ID: "src-2", Name: "Recent", FetchIntervalHours: 6, LastFetched: &recentFetch}, // 1h ago, interval=6h → skip
 	}
 
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -662,7 +662,7 @@ func TestGetArticlesNeedingContent_Success(t *testing.T) {
 			t.Errorf("expected sources(max_content_length) embed in select, got %s", r.URL.String())
 		}
 		// The backfill's per-source byte budget (C-LIMITS) groups by source.
-		if r.URL.Query().Get("select") != "url_hash,url,content,source_id,sources(max_content_length)" {
+		if r.URL.Query().Get("select") != "url_hash,url,source_id,sources(max_content_length)" {
 			t.Errorf("select = %q, want source_id projected for the per-source budget", r.URL.Query().Get("select"))
 		}
 
@@ -1011,7 +1011,7 @@ func TestDoWithRetry_RetriesOnTransientError(t *testing.T) {
 		}
 		w.Header().Set("Content-Type", "application/json")
 		json.NewEncoder(w).Encode([]models.Source{
-			{ID: "src-1", Name: "Test", IsActive: true},
+			{ID: "src-1", Name: "Test"},
 		})
 	}))
 	defer server.Close()
