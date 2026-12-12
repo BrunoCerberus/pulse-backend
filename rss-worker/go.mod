@@ -4,7 +4,7 @@ go 1.26.12
 
 require (
 	github.com/go-shiori/go-readability v0.0.0-20251205110129-5db1dc9836f0
-	github.com/mmcdole/gofeed v1.5.0
+	github.com/mmcdole/gofeed v1.7.0
 	golang.org/x/net v0.64.0
 	golang.org/x/time v0.16.0
 )
