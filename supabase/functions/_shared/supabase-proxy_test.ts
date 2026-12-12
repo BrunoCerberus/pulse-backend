@@ -8,7 +8,6 @@ import {
   isCacheableResult,
   isLanguageFilter,
   isSingleSlugEqFilter,
-  isSlugFilter,
   isUpstreamSuccess,
   isUuidFilter,
   MAX_QUERY_STRING_LEN,
@@ -457,15 +456,6 @@ Deno.test("isUuidFilter accepts only UUID value(s)", () => {
   assert(!isUuidFilter("eq.not-a-uuid"));
   assert(!isUuidFilter("eq.")); // empty value
   assert(!isUuidFilter("eq.(11111111-1111-1111-1111-111111111111,bad)"));
-});
-
-Deno.test("isSlugFilter accepts only kebab-case slug value(s)", () => {
-  assert(isSlugFilter("eq.bbc-news"));
-  assert(isSlugFilter("eq.20-minutos"));
-  assert(isSlugFilter("g1"));
-  assert(!isSlugFilter("eq.has spaces"));
-  assert(!isSlugFilter("eq.under_score"));
-  assert(!isSlugFilter("eq." + "a".repeat(129))); // length cap
 });
 
 Deno.test("isBooleanFilter accepts only true/false value(s)", () => {

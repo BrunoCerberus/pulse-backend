@@ -15,11 +15,11 @@ linters:
     - bodyclose
     - errorlint
     # noctx is NOT enabled yet, deliberately. It reports three real findings in
-    # internal/database/supabase.go (CreateFetchLog, CompleteFetchLog,
-    # CleanupOldArticles build requests with http.NewRequest, so they ignore
+    # internal/database/supabase.go (CreateFetchLog, CleanupOldArticles,
+    # doWithRetry build requests with http.NewRequest, so they ignore
     # the worker's shutdown deadline and hang until the client timeout). Giving
     # those methods a ctx parameter changes the Client API plus the interfaces
-    # and fakes in main.go/main_test.go, so it belongs in its own PR — enable
+    # and fakes in main.go/main_test.go, so it belongs in its own PR - enable
     # this linter in that PR rather than adding a nolint here.
 
   exclusions:

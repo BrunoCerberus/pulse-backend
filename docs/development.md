@@ -66,6 +66,7 @@ make deploy-sources    # Deploy api-sources
 make deploy-articles   # Deploy api-articles
 make deploy-search     # Deploy api-search
 make deploy-health     # Deploy api-health
+make deploy-source-health Deploy api-source-health
 make functions-serve   # Run Edge Functions locally
 
 # Utilities

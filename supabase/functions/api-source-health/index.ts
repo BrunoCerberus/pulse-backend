@@ -51,6 +51,7 @@ import {
   tooLong,
 } from "../_shared/supabase-proxy.ts";
 import { getCached, setCached } from "../_shared/memory-cache.ts";
+import { CacheDurations, cacheHeaders } from "../_shared/cache.ts";
 
 // This endpoint runs upstream as service_role (see privilegedHeaders), so
 // validating the filter values keeps a malformed id/slug from costing a
@@ -74,7 +75,6 @@ const config: ProxyConfig = {
 };
 
 const CACHE_TTL_MS = 60 * 1000;
-const CACHE_CONTROL = "public, max-age=60";
 const HIGH_FAILURE_THRESHOLD = 3;
 const STALE_MS = 7 * 24 * 60 * 60 * 1000;
 // Tolerated clock skew on `last_fetched_at` before the value is treated as
@@ -271,7 +271,7 @@ export async function handler(req: Request): Promise<Response> {
         status: 200,
         headers: {
           ...corsHeaders,
-          "Cache-Control": CACHE_CONTROL,
+          ...cacheHeaders(CacheDurations.SOURCE_HEALTH),
           "Content-Type": "application/json",
         },
       });
@@ -284,7 +284,7 @@ export async function handler(req: Request): Promise<Response> {
     }
     const headers: Record<string, string> = {
       ...corsHeaders,
-      "Cache-Control": CACHE_CONTROL,
+      ...cacheHeaders(CacheDurations.SOURCE_HEALTH),
       "Content-Type": "application/json",
     };
     if (contentRange) {

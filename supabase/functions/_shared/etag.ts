@@ -36,34 +36,25 @@ export async function generateETag(data: string): Promise<string> {
 /**
  * Checks if the request includes a matching If-None-Match header.
  *
- * If the client's cached ETag matches the current data's ETag,
- * returns a 304 Not Modified response. Otherwise returns null
- * to indicate the full response should be sent.
+ * If the client's cached ETag matches the current data's ETag, returns true
+ * and the caller should reply 304 Not Modified (with whatever headers, e.g.
+ * CORS, its own response needs). Otherwise returns false to indicate the
+ * full response should be sent.
  *
  * @param req - The incoming HTTP request
  * @param etag - The current ETag for the response data
- * @returns 304 Response if ETags match, null otherwise
+ * @returns true when the client's ETag matches and a 304 should be sent
  *
  * @example
  * ```ts
  * const etag = await generateETag(data);
- * const notModified = checkConditionalRequest(req, etag);
- * if (notModified) return notModified;
+ * if (checkConditionalRequest(req, etag)) {
+ *   return new Response(null, { status: 304, headers: { ETag: etag, ... } });
+ * }
  * // Send full response with ETag header
  * ```
  */
-export function checkConditionalRequest(
-  req: Request,
-  etag: string,
-): Response | null {
+export function checkConditionalRequest(req: Request, etag: string): boolean {
   const ifNoneMatch = req.headers.get("if-none-match");
-  if (ifNoneMatch && ifNoneMatch === etag) {
-    return new Response(null, {
-      status: 304,
-      headers: {
-        ETag: etag,
-      },
-    });
-  }
-  return null;
+  return ifNoneMatch !== null && ifNoneMatch === etag;
 }

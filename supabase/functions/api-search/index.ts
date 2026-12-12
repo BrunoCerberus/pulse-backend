@@ -28,7 +28,7 @@
  */
 import { corsHeaders, handleCors } from "../_shared/cors.ts";
 import { CacheDurations, cacheHeaders } from "../_shared/cache.ts";
-import { isUpstreamSuccess } from "../_shared/supabase-proxy.ts";
+import { ISO6391_RE, isUpstreamSuccess } from "../_shared/supabase-proxy.ts";
 
 export const MAX_QUERY_LEN = 200;
 const DEFAULT_LIMIT = 20;
@@ -38,8 +38,6 @@ const MIN_LIMIT = 1;
 // values above INT max (which PostgREST answers with SQLSTATE 22003) from
 // ever reaching the database, even though anon could call the RPC directly.
 const MAX_OFFSET = 10000;
-
-const ISO6391_RE = /^[a-z]{2}$/;
 
 function parseLimit(raw: string | null): number {
   const parsed = parseInt(raw ?? "", 10);

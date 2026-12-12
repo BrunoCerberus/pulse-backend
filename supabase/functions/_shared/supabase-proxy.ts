@@ -52,7 +52,7 @@ export interface ProxyConfig {
    * as an invalid `order`) — it never reaches the upstream query or the cache
    * key. Values are full PostgREST filter expressions (e.g. `eq.en`,
    * `in.(a,b)`), so validators check the `<operator>.<value>` shape against
-   * the column's domain (see isUuidFilter / isSlugFilter / isBooleanFilter).
+   * the column's domain (see isUuidFilter / isSingleSlugEqFilter / isBooleanFilter).
    * Bounds the cache-key cardinality (and, for the service-role
    * api-source-health endpoint, the malformed-value DB round-trips).
    */
@@ -116,7 +116,7 @@ function isValidOrder(value: string, allowedColumns?: string[]): boolean {
 const FILTER_OP = /^(eq|neq|gt|gte|lt|lte|like|ilike|in|is|cs|cd)\.(.*)$/is;
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const SLUG_RE = /^[a-z0-9]+(?:-[a-z0-9]+)*$/i;
-const ISO6391_RE = /^[a-z]{2}$/;
+export const ISO6391_RE = /^[a-z]{2}$/;
 
 /** Returns the value portion of a PostgREST filter, or the raw string if it
  * carries no recognized operator prefix. */
@@ -153,16 +153,9 @@ export function isSingleUuidEqFilter(raw: string): boolean {
   return m !== null && UUID_RE.test(m[1]);
 }
 
-/** Accepts only kebab-case slug value(s) up to 128 chars. */
-export function isSlugFilter(raw: string): boolean {
-  return everyFilterValue(raw, (v) => v.length <= 128 && SLUG_RE.test(v));
-}
-
-/**
- * Accepts only `eq.<slug>`: the slug counterpart of `isSingleUuidEqFilter`,
- * for the same reason. `neq.` and `in.(…)` pass `isSlugFilter` but match many
- * rows, and `in.(…)` can be respelled endlessly into new cache keys.
- */
+/** Accepts only `eq.<slug>`: for callers that must mean "exactly one row".
+ * `neq.` and `in.(…)` match many rows, and `in.(…)` can be respelled endlessly
+ * into new cache keys. */
 export function isSingleSlugEqFilter(raw: string): boolean {
   const m = /^eq\.(.*)$/s.exec(raw);
   return m !== null && m[1].length <= 128 && SLUG_RE.test(m[1]);

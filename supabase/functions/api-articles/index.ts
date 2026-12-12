@@ -210,8 +210,7 @@ export async function handler(req: Request): Promise<Response> {
     }
 
     const etag = result.etag;
-    const conditional = checkConditionalRequest(req, etag);
-    if (conditional) {
+    if (checkConditionalRequest(req, etag)) {
       return new Response(null, {
         status: 304,
         headers: {

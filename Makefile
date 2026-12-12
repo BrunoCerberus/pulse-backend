@@ -26,6 +26,7 @@ help:
 	@echo "  make deploy-articles    Deploy api-articles function"
 	@echo "  make deploy-search      Deploy api-search function"
 	@echo "  make deploy-health      Deploy api-health function"
+	@echo "  make deploy-source-health Deploy api-source-health function"
 	@echo "  make functions-serve    Run Edge Functions locally"
 	@echo ""
 	@echo "Utilities:"
@@ -116,6 +117,9 @@ deploy-search:
 
 deploy-health:
 	supabase functions deploy api-health
+
+deploy-source-health:
+	supabase functions deploy api-source-health
 
 functions-serve:
 	supabase functions serve

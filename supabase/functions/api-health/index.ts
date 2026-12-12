@@ -11,6 +11,7 @@
  * @module api-health
  */
 import { corsHeaders, handleCors } from "../_shared/cors.ts";
+import { CacheDurations, cacheHeaders } from "../_shared/cache.ts";
 
 export function handler(req: Request): Response {
   const corsResponse = handleCors(req);
@@ -29,7 +30,7 @@ export function handler(req: Request): Response {
       status: 200,
       headers: {
         ...corsHeaders,
-        "Cache-Control": "no-store",
+        ...cacheHeaders(CacheDurations.HEALTH),
         "Content-Type": "application/json",
       },
     },
