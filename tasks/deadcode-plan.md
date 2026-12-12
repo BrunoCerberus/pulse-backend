@@ -26,7 +26,7 @@ Method: 3 report-only subagents (Go, Deno, SQL/CI) + main-thread verification of
       updated; api-articles' 304 test now also asserts the ETag header and empty body.
 
 ### CI / scripts
-- [x] C1. ~~Remove unused step id `claude-review`~~ REVERTED in review: editing the file makes
+- [ ] C1. ~~Remove unused step id `claude-review`~~ REVERTED in review: editing the file makes
       `claude-code-action` refuse to run (self-lock), so the PR lost its automated review.
       Left for a separate PR.
 - [ ] C2. `scripts/check-endpoints.sh` default results path: KEPT as the human-facing CLI default.
@@ -66,7 +66,7 @@ Method: 3 report-only subagents (Go, Deno, SQL/CI) + main-thread verification of
 
 ## Review (2026-12-12)
 
-Applied Tier 1 + Tier 2. Net: 20 files, +208/-196 lines.
+Applied Tier 1 + Tier 2. Net: 20 files, +211/-200 lines.
 
 ### Applied
 - **G1-G3** `models.Category`, `Source.{WebsiteURL,LogoURL,IsActive,CircuitOpenUntil}`, `Article.ID` removed.
