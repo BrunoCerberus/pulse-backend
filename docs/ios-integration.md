@@ -55,9 +55,11 @@ Two follow-ups to the hardening above, both of which the iOS app depends on:
   (articles past the prune window — migration 032).
 - **`api-search` takes a `language`.** Search previously matched the whole
   corpus regardless of the user's content-language setting. Pass the app's
-  selected language as a bare ISO 639-1 code (`?language=pt`) — *not* the
+  selected language as a bare ISO 639-1 code (`?language=pt`) - *not* the
   `eq.pt` filter syntax `api-articles` uses. `offset` is now honored too;
-  it used to be ignored, so "load more" re-fetched page 1.
+  it used to be ignored, so "load more" re-fetched page 1. `offset` below
+  0 is clamped to 0; offsets above 10000 (migration 039) return an empty
+  page - an end-of-results signal, not a repeat of page 10000-10019.
 
 The anon key is, by design, public (it ships inside the iOS bundle). All
 the protections that matter come from the DB-layer grants + RLS, which

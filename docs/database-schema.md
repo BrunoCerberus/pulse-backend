@@ -232,9 +232,12 @@ articles`), capped at `result_limit = 100`. Rejects empty / whitespace /
 
 `search_language` (migration 036) restricts results to one ISO 639-1
 `articles.language`; NULL (the default) matches all languages. It filters
-the corpus only — ranking still uses the `english` text-search config,
+the corpus only - ranking still uses the `english` text-search config,
 because `articles.search_vector` is a GENERATED column built with it.
-`result_offset` (also 036, default 0) paginates.
+`result_offset` (also 036, default 0) paginates and is clamped to
+`[0, 10000]` in SQL (migration 039): offsets above the cap return an empty
+page (end of results) instead of replaying page 10000-10019. The Edge
+Function answers past-cap offsets the same way, without a DB call.
 
 **Granted to:** `anon, authenticated, service_role`.
 

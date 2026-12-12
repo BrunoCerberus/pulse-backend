@@ -233,8 +233,12 @@ jobs:
             exit 0
           fi
 
-          if printf '%s' "$PR_BODY" | grep -qiE '^threat-model-not-applicable:'; then
-            reason=$(printf '%s' "$PR_BODY" | grep -iE '^threat-model-not-applicable:' | head -1)
+          # Here-strings, not pipes: under `set -euo pipefail` a pipeline makes
+          # grep -q's early exit SIGPIPE the producer, and pipefail would then
+          # flip the condition false even when a match exists (a waiver line in
+          # a large PR body could fail the check). grep -m1 also avoids a pipe.
+          if grep -qiE '^threat-model-not-applicable:' <<<"$PR_BODY"; then
+            reason=$(grep -im1 -iE '^threat-model-not-applicable:' <<<"$PR_BODY")
             echo "::notice title=THREAT_MODEL.md currency::waived in PR body — ${reason}"
             {
               echo "## THREAT_MODEL.md currency ✅ (waived)"
