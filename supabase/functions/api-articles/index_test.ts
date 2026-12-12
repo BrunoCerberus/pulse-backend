@@ -83,6 +83,8 @@ Deno.test("ETag 304 Not Modified", async () => {
     });
     const res2 = await handler(req2);
     assertEquals(res2.status, 304);
+    assertEquals(res2.headers.get("ETag"), etag);
+    assertEquals(await res2.text(), "");
   } finally {
     globalThis.fetch = originalFetch;
     tearDownEnv(originalUrl, originalKey);

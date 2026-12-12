@@ -66,7 +66,7 @@ make deploy-sources    # Deploy api-sources
 make deploy-articles   # Deploy api-articles
 make deploy-search     # Deploy api-search
 make deploy-health     # Deploy api-health
-make deploy-source-health Deploy api-source-health
+make deploy-source-health # Deploy api-source-health
 make functions-serve   # Run Edge Functions locally
 
 # Utilities
@@ -75,8 +75,7 @@ make clean             # Remove build artifacts
 
 The `make deploy*` targets deploy to the project you linked with
 `supabase link`. Supabase CLI v3 (CI pins 3.4.0) asks before every hosted
-deploy, and pressing Enter declines. There is no per-function target for
-`api-source-health`; `make deploy` (all functions) covers it.
+deploy, and pressing Enter declines.
 
 ## Testing
 

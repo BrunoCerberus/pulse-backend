@@ -1,4 +1,4 @@
-.PHONY: help test test-go test-go-cover test-go-race test-deno fuzz build run clean deploy deploy-all deploy-categories deploy-sources deploy-articles deploy-search deploy-health functions-serve cleanup backfill-images backfill-content
+.PHONY: help test test-go test-go-cover test-go-race test-deno fuzz build run clean deploy deploy-all deploy-categories deploy-sources deploy-articles deploy-search deploy-health deploy-source-health functions-serve cleanup backfill-images backfill-content
 
 # Default target
 help:
