@@ -77,7 +77,7 @@ func TestProcessOGImageBackfill_Success(t *testing.T) {
 	}))
 	defer webServer.Close()
 
-	ogExtractor := parser.NewOGImageExtractor()
+	ogExtractor := parser.NewOGImageExtractor(parser.RateLimit{})
 	article := database.ArticleForBackfill{
 		URLHash: "hash-1",
 		URL:     webServer.URL,
@@ -86,8 +86,8 @@ func TestProcessOGImageBackfill_Success(t *testing.T) {
 
 	result := processOGImageBackfill(context.Background(), ogExtractor, article, queue)
 
-	if !result {
-		t.Error("expected true (queued), got false")
+	if result != backfillUpdated {
+		t.Errorf("expected backfillUpdated (queued), got %v", result)
 	}
 	if len(*queued) != 1 || (*queued)[0].URLHash != "hash-1" || (*queued)[0].ImageURL != "https://example.com/new-og.jpg" {
 		t.Errorf("expected one ImageUpdate for hash-1, got %+v", *queued)
@@ -100,7 +100,7 @@ func TestProcessOGImageBackfill_NoOGImage(t *testing.T) {
 	}))
 	defer webServer.Close()
 
-	ogExtractor := parser.NewOGImageExtractor()
+	ogExtractor := parser.NewOGImageExtractor(parser.RateLimit{})
 	article := database.ArticleForBackfill{
 		URLHash: "hash-1",
 		URL:     webServer.URL,
@@ -109,8 +109,8 @@ func TestProcessOGImageBackfill_NoOGImage(t *testing.T) {
 
 	result := processOGImageBackfill(context.Background(), ogExtractor, article, queue)
 
-	if result {
-		t.Error("expected false (no og:image), got true")
+	if result != backfillNoUpdate {
+		t.Errorf("expected backfillNoUpdate (no og:image), got %v", result)
 	}
 	if len(*queued) != 0 {
 		t.Errorf("expected no updates queued, got %+v", *queued)
@@ -123,7 +123,7 @@ func TestProcessOGImageBackfill_SameImage(t *testing.T) {
 	}))
 	defer webServer.Close()
 
-	ogExtractor := parser.NewOGImageExtractor()
+	ogExtractor := parser.NewOGImageExtractor(parser.RateLimit{})
 	existingImage := "https://example.com/same.jpg"
 	article := database.ArticleForBackfill{
 		URLHash:  "hash-1",
@@ -134,8 +134,8 @@ func TestProcessOGImageBackfill_SameImage(t *testing.T) {
 
 	result := processOGImageBackfill(context.Background(), ogExtractor, article, queue)
 
-	if result {
-		t.Error("expected false (same image), got true")
+	if result != backfillNoUpdate {
+		t.Errorf("expected backfillNoUpdate (same image), got %v", result)
 	}
 	if len(*queued) != 0 {
 		t.Errorf("expected no updates queued, got %+v", *queued)
@@ -148,7 +148,7 @@ func TestProcessOGImageBackfill_ExtractError(t *testing.T) {
 	}))
 	defer webServer.Close()
 
-	ogExtractor := parser.NewOGImageExtractor()
+	ogExtractor := parser.NewOGImageExtractor(parser.RateLimit{})
 	article := database.ArticleForBackfill{
 		URLHash: "hash-1",
 		URL:     webServer.URL,
@@ -157,8 +157,8 @@ func TestProcessOGImageBackfill_ExtractError(t *testing.T) {
 
 	result := processOGImageBackfill(context.Background(), ogExtractor, article, queue)
 
-	if result {
-		t.Error("expected false (extract error), got true")
+	if result != backfillRetryLater {
+		t.Errorf("expected backfillRetryLater (500 is transient), got %v", result)
 	}
 	if len(*queued) != 0 {
 		t.Errorf("expected no updates queued, got %+v", *queued)
@@ -175,7 +175,7 @@ func TestFlushImageUpdates_BatchesAndCallsRPC(t *testing.T) {
 		updates[i] = database.ImageUpdate{URLHash: fmt.Sprintf("h-%d", i), ImageURL: "u"}
 	}
 
-	if err := flushUpdates(updates, db.BatchUpdateArticleImages); err != nil {
+	if err := flushUpdates(context.Background(), updates, db.BatchUpdateArticleImages); err != nil {
 		t.Fatalf("flushUpdates error: %v", err)
 	}
 	if got := len(db.batchedImages); got != 120 {
@@ -185,7 +185,7 @@ func TestFlushImageUpdates_BatchesAndCallsRPC(t *testing.T) {
 
 func TestFlushImageUpdates_EmptyIsNoop(t *testing.T) {
 	db := &mockStore{batchImagesErr: errors.New("should not be called")}
-	if err := flushUpdates(nil, db.BatchUpdateArticleImages); err != nil {
+	if err := flushUpdates(context.Background(), nil, db.BatchUpdateArticleImages); err != nil {
 		t.Errorf("flushUpdates(nil) error: %v", err)
 	}
 	if len(db.batchedImages) != 0 {
@@ -195,7 +195,7 @@ func TestFlushImageUpdates_EmptyIsNoop(t *testing.T) {
 
 func TestFlushImageUpdates_PropagatesBatchError(t *testing.T) {
 	db := &mockStore{batchImagesErr: errors.New("boom")}
-	err := flushUpdates([]database.ImageUpdate{{URLHash: "h-1", ImageURL: "u"}}, db.BatchUpdateArticleImages)
+	err := flushUpdates(context.Background(), []database.ImageUpdate{{URLHash: "h-1", ImageURL: "u"}}, db.BatchUpdateArticleImages)
 	if err == nil {
 		t.Fatal("expected error, got nil")
 	}
@@ -217,7 +217,7 @@ func TestProcessContentBackfill_Success(t *testing.T) {
 	}))
 	defer webServer.Close()
 
-	contentExtractor := parser.NewContentExtractor()
+	contentExtractor := parser.NewContentExtractor(parser.RateLimit{})
 	article := database.ArticleForContentBackfill{
 		URLHash: "hash-1",
 		URL:     webServer.URL,
@@ -226,8 +226,8 @@ func TestProcessContentBackfill_Success(t *testing.T) {
 
 	result := processContentBackfill(context.Background(), contentExtractor, article, queue)
 
-	if !result {
-		t.Error("expected true (queued), got false")
+	if result != backfillUpdated {
+		t.Errorf("expected backfillUpdated (queued), got %v", result)
 	}
 	if len(*queued) != 1 || (*queued)[0].URLHash != "hash-1" || (*queued)[0].Content == "" {
 		t.Errorf("expected one ContentUpdate for hash-1 with non-empty content, got %+v", *queued)
@@ -241,7 +241,7 @@ func TestProcessContentBackfill_EmptyContent(t *testing.T) {
 	}))
 	defer webServer.Close()
 
-	contentExtractor := parser.NewContentExtractor()
+	contentExtractor := parser.NewContentExtractor(parser.RateLimit{})
 	article := database.ArticleForContentBackfill{
 		URLHash: "hash-1",
 		URL:     webServer.URL,
@@ -250,8 +250,8 @@ func TestProcessContentBackfill_EmptyContent(t *testing.T) {
 
 	result := processContentBackfill(context.Background(), contentExtractor, article, queue)
 
-	if result {
-		t.Error("expected false (empty content), got true")
+	if result != backfillNoUpdate {
+		t.Errorf("expected backfillNoUpdate (empty content), got %v", result)
 	}
 	if len(*queued) != 0 {
 		t.Errorf("expected no updates queued, got %+v", *queued)
@@ -264,7 +264,7 @@ func TestProcessContentBackfill_ExtractError(t *testing.T) {
 	}))
 	defer webServer.Close()
 
-	contentExtractor := parser.NewContentExtractor()
+	contentExtractor := parser.NewContentExtractor(parser.RateLimit{})
 	article := database.ArticleForContentBackfill{
 		URLHash: "hash-1",
 		URL:     webServer.URL,
@@ -273,8 +273,8 @@ func TestProcessContentBackfill_ExtractError(t *testing.T) {
 
 	result := processContentBackfill(context.Background(), contentExtractor, article, queue)
 
-	if result {
-		t.Error("expected false (extract error), got true")
+	if result != backfillRetryLater {
+		t.Errorf("expected backfillRetryLater (500 is transient), got %v", result)
 	}
 	if len(*queued) != 0 {
 		t.Errorf("expected no updates queued on extract error, got %+v", *queued)
@@ -299,7 +299,7 @@ func TestProcessContentBackfill_AppliesPerSourceCap(t *testing.T) {
 	defer webServer.Close()
 
 	cap := 200
-	contentExtractor := parser.NewContentExtractor()
+	contentExtractor := parser.NewContentExtractor(parser.RateLimit{})
 	article := database.ArticleForContentBackfill{
 		URLHash: "hash-capped",
 		URL:     webServer.URL,
@@ -307,8 +307,8 @@ func TestProcessContentBackfill_AppliesPerSourceCap(t *testing.T) {
 	}
 	queue, queued := captureContentQueue()
 
-	if !processContentBackfill(context.Background(), contentExtractor, article, queue) {
-		t.Fatal("expected processContentBackfill to return true")
+	if got := processContentBackfill(context.Background(), contentExtractor, article, queue); got != backfillUpdated {
+		t.Fatalf("expected processContentBackfill to return backfillUpdated, got %v", got)
 	}
 	if len(*queued) != 1 {
 		t.Fatalf("expected 1 queued update, got %d", len(*queued))
@@ -328,7 +328,7 @@ func TestFlushContentUpdates_BatchesAndCallsRPC(t *testing.T) {
 		updates[i] = database.ContentUpdate{URLHash: fmt.Sprintf("h-%d", i), Content: "body"}
 	}
 
-	if err := flushUpdates(updates, db.BatchUpdateArticleContent); err != nil {
+	if err := flushUpdates(context.Background(), updates, db.BatchUpdateArticleContent); err != nil {
 		t.Fatalf("flushUpdates error: %v", err)
 	}
 	if got := len(db.batchedContent); got != 120 {
@@ -338,7 +338,7 @@ func TestFlushContentUpdates_BatchesAndCallsRPC(t *testing.T) {
 
 func TestFlushContentUpdates_EmptyIsNoop(t *testing.T) {
 	db := &mockStore{batchContentErr: errors.New("should not be called")}
-	if err := flushUpdates(nil, db.BatchUpdateArticleContent); err != nil {
+	if err := flushUpdates(context.Background(), nil, db.BatchUpdateArticleContent); err != nil {
 		t.Errorf("flushUpdates(nil) error: %v", err)
 	}
 	if len(db.batchedContent) != 0 {
@@ -348,7 +348,7 @@ func TestFlushContentUpdates_EmptyIsNoop(t *testing.T) {
 
 func TestFlushContentUpdates_PropagatesBatchError(t *testing.T) {
 	db := &mockStore{batchContentErr: errors.New("boom")}
-	err := flushUpdates([]database.ContentUpdate{{URLHash: "h-1", Content: "body"}}, db.BatchUpdateArticleContent)
+	err := flushUpdates(context.Background(), []database.ContentUpdate{{URLHash: "h-1", Content: "body"}}, db.BatchUpdateArticleContent)
 	if err == nil {
 		t.Fatal("expected error, got nil")
 	}
@@ -399,7 +399,7 @@ func TestProcessSource_Success(t *testing.T) {
 	defer dbServer.Close()
 
 	db := newTestDBClient(dbServer)
-	rssParser := parser.New()
+	rssParser := parser.New(parser.RateLimit{})
 
 	source := models.Source{
 		ID:       "src-1",
@@ -437,7 +437,7 @@ func TestProcessSource_ParseError(t *testing.T) {
 	defer dbServer.Close()
 
 	db := newTestDBClient(dbServer)
-	rssParser := parser.New()
+	rssParser := parser.New(parser.RateLimit{})
 
 	source := models.Source{
 		ID:       "src-1",
@@ -495,7 +495,7 @@ func TestProcessSource_InsertError(t *testing.T) {
 	defer dbServer.Close()
 
 	db := newTestDBClient(dbServer)
-	rssParser := parser.New()
+	rssParser := parser.New(parser.RateLimit{})
 
 	source := models.Source{
 		ID:       "src-1",
@@ -563,65 +563,65 @@ type mockStore struct {
 	fetchStateUpdates []database.SourceFetchState
 }
 
-func (m *mockStore) GetActiveSources() ([]models.Source, error) {
+func (m *mockStore) GetActiveSources(_ context.Context) ([]models.Source, error) {
 	return m.sources, m.sourcesErr
 }
 
-func (m *mockStore) InsertArticles(articles []*models.Article) (int, int, error) {
+func (m *mockStore) InsertArticles(_ context.Context, articles []*models.Article) (int, int, error) {
 	if m.insertPanic != "" {
 		panic(m.insertPanic)
 	}
 	return m.insertResult, m.insertSkipped, m.insertErr
 }
 
-func (m *mockStore) BatchUpdateSourceFetchState(updates []database.SourceFetchState) error {
+func (m *mockStore) BatchUpdateSourceFetchState(_ context.Context, updates []database.SourceFetchState) error {
 	m.fetchStateUpdates = append(m.fetchStateUpdates, updates...)
 	return m.updateSourcesErr
 }
 
-func (m *mockStore) CreateFetchLog() (*models.FetchLog, error) {
+func (m *mockStore) CreateFetchLog(_ context.Context) (*models.FetchLog, error) {
 	return m.fetchLog, m.fetchLogErr
 }
 
-func (m *mockStore) UpdateFetchLog(log *models.FetchLog) error {
+func (m *mockStore) UpdateFetchLog(_ context.Context, log *models.FetchLog) error {
 	return m.updateLogErr
 }
 
-func (m *mockStore) CleanupOldArticles(daysToKeep int) (int, error) {
+func (m *mockStore) CleanupOldArticles(_ context.Context, daysToKeep int) (int, error) {
 	return m.cleanupResult, m.cleanupErr
 }
 
-func (m *mockStore) CleanupOldFetchLogs(daysToKeep int) (int, error) {
+func (m *mockStore) CleanupOldFetchLogs(_ context.Context, daysToKeep int) (int, error) {
 	return m.cleanupLogsResult, m.cleanupLogsErr
 }
 
-func (m *mockStore) CleanupOldImageURLs(daysToKeep int) (int, error) {
+func (m *mockStore) CleanupOldImageURLs(_ context.Context, daysToKeep int) (int, error) {
 	return m.pruneImgResult, m.pruneImgErr
 }
 
-func (m *mockStore) CleanupOldContent(daysToKeep int) (int, error) {
+func (m *mockStore) CleanupOldContent(_ context.Context, daysToKeep int) (int, error) {
 	return m.pruneContentResult, m.pruneContentErr
 }
 
-func (m *mockStore) GetArticlesNeedingOGImage(limit, maxAttempts, cooldownHours, maxAgeDays int) ([]database.ArticleForBackfill, error) {
+func (m *mockStore) GetArticlesNeedingOGImage(_ context.Context, limit, maxAttempts, cooldownHours, maxAgeDays int) ([]database.ArticleForBackfill, error) {
 	return m.ogArticles, m.ogArticlesErr
 }
 
-func (m *mockStore) BatchUpdateArticleImages(updates []database.ImageUpdate) error {
+func (m *mockStore) BatchUpdateArticleImages(_ context.Context, updates []database.ImageUpdate) error {
 	m.batchedImages = append(m.batchedImages, updates...)
 	return m.batchImagesErr
 }
 
-func (m *mockStore) GetArticlesNeedingContent(limit, maxAttempts, cooldownHours, maxAgeDays int) ([]database.ArticleForContentBackfill, error) {
+func (m *mockStore) GetArticlesNeedingContent(_ context.Context, limit, maxAttempts, cooldownHours, maxAgeDays int) ([]database.ArticleForContentBackfill, error) {
 	return m.contentArticles, m.contentErr
 }
 
-func (m *mockStore) BatchUpdateArticleContent(updates []database.ContentUpdate) error {
+func (m *mockStore) BatchUpdateArticleContent(_ context.Context, updates []database.ContentUpdate) error {
 	m.batchedContent = append(m.batchedContent, updates...)
 	return m.batchContentErr
 }
 
-func (m *mockStore) BumpBackfillAttempts(urlHashes []string, kind string) error {
+func (m *mockStore) BumpBackfillAttempts(_ context.Context, urlHashes []string, kind string) error {
 	switch kind {
 	case "image":
 		m.bumpedImage = append(m.bumpedImage, urlHashes...)
@@ -676,8 +676,8 @@ func TestRunFetch_Success(t *testing.T) {
 		insertResult: 1,
 	}
 
-	rssParser := parser.New()
-	err := runFetch(context.Background(), db, rssParser, 5)
+	rssParser := parser.New(parser.RateLimit{})
+	err := runFetch(context.Background(), db, rssParser, 5, runConfig{})
 	if err != nil {
 		t.Fatalf("runFetch returned error: %v", err)
 	}
@@ -689,8 +689,8 @@ func TestRunFetch_GetSourcesError(t *testing.T) {
 		fetchLog:   &models.FetchLog{ID: "log-1", Status: "running", Errors: []string{}},
 	}
 
-	rssParser := parser.New()
-	err := runFetch(context.Background(), db, rssParser, 5)
+	rssParser := parser.New(parser.RateLimit{})
+	err := runFetch(context.Background(), db, rssParser, 5, runConfig{})
 	if err == nil {
 		t.Fatal("expected error from runFetch, got nil")
 	}
@@ -705,9 +705,9 @@ func TestRunFetch_CreateFetchLogError(t *testing.T) {
 		fetchLogErr: errors.New("log creation failed"),
 	}
 
-	rssParser := parser.New()
+	rssParser := parser.New(parser.RateLimit{})
 	// Should continue despite fetch log creation failure
-	err := runFetch(context.Background(), db, rssParser, 5)
+	err := runFetch(context.Background(), db, rssParser, 5, runConfig{})
 	if err != nil {
 		t.Fatalf("runFetch returned error: %v", err)
 	}
@@ -719,8 +719,8 @@ func TestRunFetch_EmptySources(t *testing.T) {
 		fetchLog: &models.FetchLog{ID: "log-1", Status: "running", Errors: []string{}},
 	}
 
-	rssParser := parser.New()
-	err := runFetch(context.Background(), db, rssParser, 5)
+	rssParser := parser.New(parser.RateLimit{})
+	err := runFetch(context.Background(), db, rssParser, 5, runConfig{})
 	if err != nil {
 		t.Fatalf("runFetch returned error: %v", err)
 	}
@@ -755,10 +755,10 @@ func TestRunFetch_MultipleSources(t *testing.T) {
 		insertResult: 1,
 	}
 
-	rssParser := parser.New()
+	rssParser := parser.New(parser.RateLimit{})
 	// Use maxConcurrent=1 to avoid triggering gofeed's lazy-init race
 	// (gofeed.Parser.httpClient() is not goroutine-safe on first use)
-	err := runFetch(context.Background(), db, rssParser, 1)
+	err := runFetch(context.Background(), db, rssParser, 1, runConfig{})
 	if err != nil {
 		t.Fatalf("runFetch returned error: %v", err)
 	}
@@ -777,9 +777,9 @@ func TestRunFetch_SourceParseError(t *testing.T) {
 		fetchLog: &models.FetchLog{ID: "log-1", Status: "running", Errors: []string{}},
 	}
 
-	rssParser := parser.New()
+	rssParser := parser.New(parser.RateLimit{})
 	// runFetch should succeed even if individual sources fail
-	err := runFetch(context.Background(), db, rssParser, 5)
+	err := runFetch(context.Background(), db, rssParser, 5, runConfig{})
 	if err != nil {
 		t.Fatalf("runFetch returned error: %v", err)
 	}
@@ -792,9 +792,9 @@ func TestRunFetch_UpdateFetchLogError(t *testing.T) {
 		updateLogErr: errors.New("log update failed"),
 	}
 
-	rssParser := parser.New()
+	rssParser := parser.New(parser.RateLimit{})
 	// Should complete without error despite log update failure
-	err := runFetch(context.Background(), db, rssParser, 5)
+	err := runFetch(context.Background(), db, rssParser, 5, runConfig{})
 	if err != nil {
 		t.Fatalf("runFetch returned error: %v", err)
 	}
@@ -823,6 +823,7 @@ func TestNextCircuitOpenUntil(t *testing.T) {
 		{"zero threshold is disabled", 5, 0, 1, 24, true, 0},
 		{"zero base is disabled", 5, 5, 0, 24, true, 0},
 		{"huge exponent does not overflow", 200, 5, 1, 24, false, 24},
+		{"large base at shift cap does not overflow", 35, 5, 20, 24, false, 24},
 	}
 
 	for _, c := range cases {
@@ -861,7 +862,7 @@ func TestBuildSourceFetchState_SuccessResetsCircuit(t *testing.T) {
 		LastModified: "Mon, 01 Jan 2026 12:00:00 GMT",
 	}
 
-	state := buildSourceFetchState(source, result, now)
+	state := buildSourceFetchState(source, result, now, runConfig{})
 
 	if state.ConsecutiveFailures != 0 {
 		t.Errorf("failures = %d, want 0", state.ConsecutiveFailures)
@@ -878,11 +879,7 @@ func TestBuildSourceFetchState_SuccessResetsCircuit(t *testing.T) {
 }
 
 func TestBuildSourceFetchState_FailurePreservesETagAndIncrements(t *testing.T) {
-	origT, origB, origM := circuitFailureThreshold, circuitBaseBackoffHours, circuitMaxBackoffHours
-	circuitFailureThreshold, circuitBaseBackoffHours, circuitMaxBackoffHours = 2, 1, 24
-	defer func() {
-		circuitFailureThreshold, circuitBaseBackoffHours, circuitMaxBackoffHours = origT, origB, origM
-	}()
+	rc := runConfig{circuitFailureThreshold: 2, circuitBaseBackoffHours: 1, circuitMaxBackoffHours: 24}
 
 	now := time.Date(2026, 1, 1, 12, 0, 0, 0, time.UTC)
 	preserved := `"keep-me"`
@@ -896,7 +893,7 @@ func TestBuildSourceFetchState_FailurePreservesETagAndIncrements(t *testing.T) {
 		Error:  errors.New("network error"),
 	}
 
-	state := buildSourceFetchState(source, result, now)
+	state := buildSourceFetchState(source, result, now, rc)
 
 	if state.ConsecutiveFailures != 2 {
 		t.Errorf("failures = %d, want 2", state.ConsecutiveFailures)
@@ -928,7 +925,7 @@ func TestBuildSourceFetchState_NotModifiedCountsAsSuccess(t *testing.T) {
 		ETag:        `"v1"`,
 	}
 
-	state := buildSourceFetchState(source, result, now)
+	state := buildSourceFetchState(source, result, now, runConfig{})
 
 	if state.ConsecutiveFailures != 0 {
 		t.Errorf("failures = %d, want 0 (304 is success)", state.ConsecutiveFailures)
@@ -952,15 +949,18 @@ func TestRunBackfill_Success(t *testing.T) {
 		timeout:    5 * time.Second,
 		limit:      10,
 		maxWorkers: 2,
-		fetch: func(limit, maxAttempts, cooldownHours int) ([]string, error) {
+		fetch: func(_ context.Context, limit, maxAttempts, cooldownHours int) ([]string, error) {
 			return []string{"a", "b", "c"}, nil
 		},
-		process: func(ctx context.Context, item string) bool {
+		process: func(ctx context.Context, item string) backfillResult {
 			processed.Add(1)
-			return item != "b" // "b" returns false (skipped)
+			if item != "b" {
+				return backfillUpdated
+			}
+			return backfillNoUpdate // "b" fails permanently (charged)
 		},
 		hashOf: func(s string) string { return s },
-		bumpAttempts: func(hashes []string, kind string) error {
+		bumpAttempts: func(_ context.Context, hashes []string, kind string) error {
 			bumped = append(bumped, hashes...)
 			return nil
 		},
@@ -985,12 +985,12 @@ func TestRunBackfill_FetchError(t *testing.T) {
 		timeout:    5 * time.Second,
 		limit:      10,
 		maxWorkers: 2,
-		fetch: func(limit, maxAttempts, cooldownHours int) ([]string, error) {
+		fetch: func(_ context.Context, limit, maxAttempts, cooldownHours int) ([]string, error) {
 			return nil, errors.New("fetch failed")
 		},
-		process: func(ctx context.Context, item string) bool {
+		process: func(ctx context.Context, item string) backfillResult {
 			t.Error("process should not be called on fetch error")
-			return false
+			return backfillNoUpdate
 		},
 		hashOf: func(s string) string { return s },
 	}
@@ -1007,12 +1007,12 @@ func TestRunBackfill_EmptyItems(t *testing.T) {
 		timeout:    5 * time.Second,
 		limit:      10,
 		maxWorkers: 2,
-		fetch: func(limit, maxAttempts, cooldownHours int) ([]int, error) {
+		fetch: func(_ context.Context, limit, maxAttempts, cooldownHours int) ([]int, error) {
 			return []int{}, nil
 		},
-		process: func(ctx context.Context, item int) bool {
+		process: func(ctx context.Context, item int) backfillResult {
 			t.Error("process should not be called for empty items")
-			return false
+			return backfillNoUpdate
 		},
 		hashOf: func(i int) string { return "" },
 	}
@@ -1028,11 +1028,11 @@ func TestRunBackfill_MoreWorkersThanItems(t *testing.T) {
 		timeout:    5 * time.Second,
 		limit:      100,
 		maxWorkers: 10,
-		fetch: func(limit, maxAttempts, cooldownHours int) ([]string, error) {
+		fetch: func(_ context.Context, limit, maxAttempts, cooldownHours int) ([]string, error) {
 			return []string{"only-one"}, nil
 		},
-		process: func(ctx context.Context, item string) bool {
-			return true
+		process: func(ctx context.Context, item string) backfillResult {
+			return backfillUpdated
 		},
 		hashOf: func(s string) string { return s },
 	}
@@ -1070,12 +1070,12 @@ func TestRunBackfill_NoDeadlockBeyondChannelCapacity(t *testing.T) {
 		timeout:    10 * time.Second,
 		limit:      total,
 		maxWorkers: workers,
-		fetch: func(limit, maxAttempts, cooldownHours int) ([]int, error) {
+		fetch: func(_ context.Context, limit, maxAttempts, cooldownHours int) ([]int, error) {
 			return items, nil
 		},
-		process: func(ctx context.Context, item int) bool {
+		process: func(ctx context.Context, item int) backfillResult {
 			processed.Add(1)
-			return true
+			return backfillUpdated
 		},
 		hashOf: func(i int) string { return fmt.Sprintf("h-%d", i) },
 	}
@@ -1106,7 +1106,7 @@ func TestRunOGImageBackfill_EmptyList(t *testing.T) {
 	db := &mockStore{
 		ogArticles: []database.ArticleForBackfill{},
 	}
-	if err := runOGImageBackfill(context.Background(), db, 3); err != nil {
+	if err := runOGImageBackfill(context.Background(), db, 3, runConfig{}); err != nil {
 		t.Fatalf("runOGImageBackfill returned error: %v", err)
 	}
 }
@@ -1115,8 +1115,48 @@ func TestRunOGImageBackfill_FetchError(t *testing.T) {
 	db := &mockStore{
 		ogArticlesErr: errors.New("db error"),
 	}
-	if err := runOGImageBackfill(context.Background(), db, 3); err == nil {
+	if err := runOGImageBackfill(context.Background(), db, 3, runConfig{}); err == nil {
 		t.Fatal("expected error from runOGImageBackfill, got nil")
+	}
+}
+
+// A transient 5xx must not burn an article's backfill budget: the item stays a
+// candidate for the next run.
+func TestRunOGImageBackfill_TransientDoesNotBump(t *testing.T) {
+	webServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusInternalServerError)
+	}))
+	defer webServer.Close()
+
+	db := &mockStore{ogArticles: []database.ArticleForBackfill{
+		{URLHash: "hash-1", URL: webServer.URL},
+	}}
+	if err := runOGImageBackfill(context.Background(), db, 3, runConfig{}); err != nil {
+		t.Fatalf("runOGImageBackfill: %v", err)
+	}
+	if len(db.bumpedImage) != 0 {
+		t.Errorf("bumped %v, want none for a transient 500", db.bumpedImage)
+	}
+	if len(db.batchedImages) != 0 {
+		t.Errorf("queued %d image updates, want 0", len(db.batchedImages))
+	}
+}
+
+// A permanent 404 is charged, so a dead article eventually retires.
+func TestRunOGImageBackfill_PermanentBumps(t *testing.T) {
+	webServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusNotFound)
+	}))
+	defer webServer.Close()
+
+	db := &mockStore{ogArticles: []database.ArticleForBackfill{
+		{URLHash: "hash-1", URL: webServer.URL},
+	}}
+	if err := runOGImageBackfill(context.Background(), db, 3, runConfig{}); err != nil {
+		t.Fatalf("runOGImageBackfill: %v", err)
+	}
+	if len(db.bumpedImage) != 1 || db.bumpedImage[0] != "hash-1" {
+		t.Errorf("bumped %v, want [hash-1]", db.bumpedImage)
 	}
 }
 
@@ -1126,7 +1166,7 @@ func TestRunContentBackfill_EmptyList(t *testing.T) {
 	db := &mockStore{
 		contentArticles: []database.ArticleForContentBackfill{},
 	}
-	if err := runContentBackfill(context.Background(), db, 2); err != nil {
+	if err := runContentBackfill(context.Background(), db, 2, runConfig{}); err != nil {
 		t.Fatalf("runContentBackfill returned error: %v", err)
 	}
 }
@@ -1135,8 +1175,48 @@ func TestRunContentBackfill_FetchError(t *testing.T) {
 	db := &mockStore{
 		contentErr: errors.New("db error"),
 	}
-	if err := runContentBackfill(context.Background(), db, 2); err == nil {
+	if err := runContentBackfill(context.Background(), db, 2, runConfig{}); err == nil {
 		t.Fatal("expected error from runContentBackfill, got nil")
+	}
+}
+
+// A transient 5xx must not burn an article's backfill budget: the item stays a
+// candidate for the next run.
+func TestRunContentBackfill_TransientDoesNotBump(t *testing.T) {
+	webServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusInternalServerError)
+	}))
+	defer webServer.Close()
+
+	db := &mockStore{contentArticles: []database.ArticleForContentBackfill{
+		{URLHash: "hash-1", URL: webServer.URL},
+	}}
+	if err := runContentBackfill(context.Background(), db, 2, runConfig{}); err != nil {
+		t.Fatalf("runContentBackfill: %v", err)
+	}
+	if len(db.bumpedContent) != 0 {
+		t.Errorf("bumped %v, want none for a transient 500", db.bumpedContent)
+	}
+	if len(db.batchedContent) != 0 {
+		t.Errorf("queued %d content updates, want 0", len(db.batchedContent))
+	}
+}
+
+// A permanent 404 is charged, so a dead article eventually retires.
+func TestRunContentBackfill_PermanentBumps(t *testing.T) {
+	webServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusNotFound)
+	}))
+	defer webServer.Close()
+
+	db := &mockStore{contentArticles: []database.ArticleForContentBackfill{
+		{URLHash: "hash-1", URL: webServer.URL},
+	}}
+	if err := runContentBackfill(context.Background(), db, 2, runConfig{}); err != nil {
+		t.Fatalf("runContentBackfill: %v", err)
+	}
+	if len(db.bumpedContent) != 1 || db.bumpedContent[0] != "hash-1" {
+		t.Errorf("bumped %v, want [hash-1]", db.bumpedContent)
 	}
 }
 
@@ -1151,6 +1231,31 @@ func TestNewRunID(t *testing.T) {
 	// Two consecutive calls should differ with overwhelming probability.
 	if id == newRunID() {
 		t.Error("expected distinct IDs across calls")
+	}
+}
+
+func TestNewRunConfig(t *testing.T) {
+	cfg := &config.Config{
+		HostRateLimitRPS:        4.5,
+		HostRateLimitBurst:      7,
+		BackfillMaxAttempts:     9,
+		BackfillCooldownHours:   12,
+		CircuitFailureThreshold: 3,
+		CircuitBaseBackoffHours: 2,
+		CircuitMaxBackoffHours:  48,
+	}
+
+	rc := newRunConfig(cfg)
+
+	if rc.parserRateLimit.RPS != 4.5 || rc.parserRateLimit.Burst != 7 {
+		t.Errorf("parserRateLimit = %+v, want {RPS: 4.5, Burst: 7}", rc.parserRateLimit)
+	}
+	if rc.backfillMaxAttempts != 9 || rc.backfillCooldownHours != 12 {
+		t.Errorf("backfill knobs = (%d, %d), want (9, 12)", rc.backfillMaxAttempts, rc.backfillCooldownHours)
+	}
+	if rc.circuitFailureThreshold != 3 || rc.circuitBaseBackoffHours != 2 || rc.circuitMaxBackoffHours != 48 {
+		t.Errorf("circuit knobs = (%d, %d, %d), want (3, 2, 48)",
+			rc.circuitFailureThreshold, rc.circuitBaseBackoffHours, rc.circuitMaxBackoffHours)
 	}
 }
 
@@ -1219,7 +1324,7 @@ func TestProcessSource_NotModified(t *testing.T) {
 	defer dbServer.Close()
 
 	db := newTestDBClient(dbServer)
-	rssParser := parser.New()
+	rssParser := parser.New(parser.RateLimit{})
 	etag := `"v1"`
 	source := models.Source{
 		ID:       "src-1",
@@ -1261,7 +1366,7 @@ func TestRunFetch_BatchUpdateStateError(t *testing.T) {
 	}
 
 	// Should complete despite BatchUpdateSourceFetchState error (warn-only).
-	if err := runFetch(context.Background(), db, parser.New(), 1); err != nil {
+	if err := runFetch(context.Background(), db, parser.New(parser.RateLimit{}), 1, runConfig{}); err != nil {
 		t.Fatalf("runFetch returned error: %v", err)
 	}
 	if len(db.fetchStateUpdates) == 0 {
@@ -1293,7 +1398,7 @@ func TestRunFetch_PartialFailure(t *testing.T) {
 		insertResult: 1,
 	}
 
-	if err := runFetch(context.Background(), db, parser.New(), 1); err != nil {
+	if err := runFetch(context.Background(), db, parser.New(parser.RateLimit{}), 1, runConfig{}); err != nil {
 		t.Fatalf("runFetch returned error: %v", err)
 	}
 	if len(db.fetchStateUpdates) != 2 {
@@ -1310,14 +1415,14 @@ func TestRunBackfill_BumpAttemptsError(t *testing.T) {
 		timeout:    5 * time.Second,
 		limit:      10,
 		maxWorkers: 2,
-		fetch: func(limit, maxAttempts, cooldownHours int) ([]string, error) {
+		fetch: func(_ context.Context, limit, maxAttempts, cooldownHours int) ([]string, error) {
 			return []string{"a"}, nil
 		},
-		process: func(ctx context.Context, item string) bool {
-			return false // force failure so bumpAttempts is called
+		process: func(ctx context.Context, item string) backfillResult {
+			return backfillNoUpdate // force a permanent failure so bumpAttempts is called
 		},
 		hashOf: func(s string) string { return s },
-		bumpAttempts: func(hashes []string, kind string) error {
+		bumpAttempts: func(_ context.Context, hashes []string, kind string) error {
 			return errors.New("bump failed")
 		},
 	}
@@ -1339,20 +1444,20 @@ func TestRunBackfill_CtxCancelledDuringProcessing(t *testing.T) {
 		timeout:    5 * time.Second,
 		limit:      10,
 		maxWorkers: 1, // single worker for deterministic ordering
-		fetch: func(limit, maxAttempts, cooldownHours int) ([]int, error) {
+		fetch: func(_ context.Context, limit, maxAttempts, cooldownHours int) ([]int, error) {
 			return []int{1, 2, 3, 4, 5, 6, 7, 8, 9, 10}, nil
 		},
-		process: func(ctx context.Context, item int) bool {
+		process: func(ctx context.Context, item int) backfillResult {
 			if item == 1 {
 				cancel()
 				// Give cancellation a moment to propagate so the worker's
 				// next select reliably observes ctx.Done().
 				time.Sleep(20 * time.Millisecond)
 			}
-			return true
+			return backfillUpdated
 		},
 		hashOf:       func(i int) string { return "" },
-		bumpAttempts: func(hashes []string, kind string) error { return nil },
+		bumpAttempts: func(_ context.Context, hashes []string, kind string) error { return nil },
 	}
 
 	if err := runBackfill(ctx, cfg); err != nil {
@@ -1374,7 +1479,7 @@ func TestRunOGImageBackfill_ProcessesArticles(t *testing.T) {
 		},
 	}
 
-	if err := runOGImageBackfill(context.Background(), db, 3); err != nil {
+	if err := runOGImageBackfill(context.Background(), db, 3, runConfig{}); err != nil {
 		t.Fatalf("runOGImageBackfill returned error: %v", err)
 	}
 	// Successful extraction must flow through the batch RPC, not per-row PATCH.
@@ -1398,7 +1503,7 @@ func TestRunOGImageBackfill_FlushErrorLogged(t *testing.T) {
 		batchImagesErr: errors.New("supabase 5xx"),
 	}
 
-	if err := runOGImageBackfill(context.Background(), db, 3); err != nil {
+	if err := runOGImageBackfill(context.Background(), db, 3, runConfig{}); err != nil {
 		t.Fatalf("runOGImageBackfill should swallow flush errors, got %v", err)
 	}
 }
@@ -1419,7 +1524,7 @@ func TestRunFetch_SourceNotModified(t *testing.T) {
 		fetchLog: &models.FetchLog{ID: "log-1", Status: "running", Errors: []string{}},
 	}
 
-	if err := runFetch(context.Background(), db, parser.New(), 1); err != nil {
+	if err := runFetch(context.Background(), db, parser.New(parser.RateLimit{}), 1, runConfig{}); err != nil {
 		t.Fatalf("runFetch returned error: %v", err)
 	}
 	// One source processed, fetch state should record NotModified success (failures reset).
@@ -1440,7 +1545,7 @@ func TestRunFetch_GetSourcesErrorAndUpdateLogError(t *testing.T) {
 		updateLogErr: errors.New("log update failed"),
 	}
 
-	err := runFetch(context.Background(), db, parser.New(), 5)
+	err := runFetch(context.Background(), db, parser.New(parser.RateLimit{}), 5, runConfig{})
 	if err == nil {
 		t.Fatal("expected error from runFetch")
 	}
@@ -1455,12 +1560,12 @@ func TestProcessContentBackfill_ExtractTransportError(t *testing.T) {
 	unreachableURL := webServer.URL
 	webServer.Close()
 
-	contentExtractor := parser.NewContentExtractor()
+	contentExtractor := parser.NewContentExtractor(parser.RateLimit{})
 	article := database.ArticleForContentBackfill{URLHash: "hash-1", URL: unreachableURL}
 	queue, queued := captureContentQueue()
 
-	if result := processContentBackfill(context.Background(), contentExtractor, article, queue); result {
-		t.Error("expected false (extract error), got true")
+	if result := processContentBackfill(context.Background(), contentExtractor, article, queue); result != backfillRetryLater {
+		t.Errorf("expected backfillRetryLater (transport error), got %v", result)
 	}
 	if len(*queued) != 0 {
 		t.Errorf("expected no updates queued on extract error, got %+v", *queued)
@@ -1474,12 +1579,12 @@ func TestProcessOGImageBackfill_ExtractTransportError(t *testing.T) {
 	unreachableURL := webServer.URL
 	webServer.Close()
 
-	ogExtractor := parser.NewOGImageExtractor()
+	ogExtractor := parser.NewOGImageExtractor(parser.RateLimit{})
 	article := database.ArticleForBackfill{URLHash: "hash-1", URL: unreachableURL}
 	queue, queued := captureQueue()
 
-	if result := processOGImageBackfill(context.Background(), ogExtractor, article, queue); result {
-		t.Error("expected false (extract error), got true")
+	if result := processOGImageBackfill(context.Background(), ogExtractor, article, queue); result != backfillRetryLater {
+		t.Errorf("expected backfillRetryLater (transport error), got %v", result)
 	}
 	if len(*queued) != 0 {
 		t.Errorf("expected no updates queued on extract error, got %+v", *queued)
@@ -1501,7 +1606,7 @@ func TestRunContentBackfill_ProcessesArticles(t *testing.T) {
 		},
 	}
 
-	if err := runContentBackfill(context.Background(), db, 2); err != nil {
+	if err := runContentBackfill(context.Background(), db, 2, runConfig{}); err != nil {
 		t.Fatalf("runContentBackfill returned error: %v", err)
 	}
 	// Successful extraction must flow through the batch RPC.
@@ -1526,7 +1631,7 @@ func TestRunContentBackfill_FlushErrorLogged(t *testing.T) {
 		batchContentErr: errors.New("supabase 5xx"),
 	}
 
-	if err := runContentBackfill(context.Background(), db, 2); err != nil {
+	if err := runContentBackfill(context.Background(), db, 2, runConfig{}); err != nil {
 		t.Fatalf("runContentBackfill should swallow flush errors, got %v", err)
 	}
 }
@@ -1570,7 +1675,7 @@ func TestRunFetch_RecoversFromPanic(t *testing.T) {
 
 	// runFetch should not propagate the panic — the recover wraps it into the
 	// source's FetchResult.Error, which ends up in the fetch log's errors slice.
-	if err := runFetch(context.Background(), db, parser.New(), 1); err != nil {
+	if err := runFetch(context.Background(), db, parser.New(parser.RateLimit{}), 1, runConfig{}); err != nil {
 		t.Fatalf("runFetch returned error: %v", err)
 	}
 	if len(db.fetchStateUpdates) != 1 {
@@ -1720,6 +1825,23 @@ func TestMainBinary_BackfillContentCommand(t *testing.T) {
 	}
 }
 
+func TestMainBinary_UnknownCommandFailsFast(t *testing.T) {
+	server := httptest.NewServer(supabaseMockHandler(t))
+	defer server.Close()
+
+	// A typo in the command must not fall through and run the full fetch.
+	_, stderr, exit := runMainSubprocess(t, []string{"backfll-images"}, map[string]string{
+		"SUPABASE_URL":              server.URL,
+		"SUPABASE_SERVICE_ROLE_KEY": "test-key",
+	})
+	if exit != 1 {
+		t.Errorf("exit = %d, want 1 (stderr: %s)", exit, stderr)
+	}
+	if !strings.Contains(stderr, "unknown command") {
+		t.Errorf("stderr missing 'unknown command': %s", stderr)
+	}
+}
+
 func TestMainBinary_ConfigLoadError(t *testing.T) {
 	// No SUPABASE_URL / key → config.Load returns error → Fatalf → exit 1.
 	_, stderr, exit := runMainSubprocess(t, nil, map[string]string{
@@ -1812,8 +1934,7 @@ func TestRunContentBackfill_EnforcesPerSourceByteBudget(t *testing.T) {
 	}))
 	defer webServer.Close()
 
-	parser.SetHostRateLimit(10_000, 10_000)
-	defer parser.SetHostRateLimit(parser.DefaultHostRPS, parser.DefaultHostBurst)
+	fast := runConfig{parserRateLimit: parser.RateLimit{RPS: 10_000, Burst: 10_000}}
 
 	var articles []database.ArticleForContentBackfill
 	for i := 0; i < 15; i++ { // 15 × 200 KB ≈ 3 MB from one source
@@ -1824,7 +1945,7 @@ func TestRunContentBackfill_EnforcesPerSourceByteBudget(t *testing.T) {
 	}
 	db := &mockStore{contentArticles: articles}
 
-	if err := runContentBackfill(context.Background(), db, 2); err != nil {
+	if err := runContentBackfill(context.Background(), db, 2, fast); err != nil {
 		t.Fatalf("runContentBackfill: %v", err)
 	}
 	total := 0
@@ -1850,12 +1971,12 @@ func TestRunContentBackfill_BudgetIsPerSource(t *testing.T) {
 	}))
 	defer webServer.Close()
 	brokenServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		w.WriteHeader(http.StatusInternalServerError)
+		// 404 is permanent: unlike a transient 5xx, it is charged an attempt.
+		w.WriteHeader(http.StatusNotFound)
 	}))
 	defer brokenServer.Close()
 
-	parser.SetHostRateLimit(10_000, 10_000)
-	defer parser.SetHostRateLimit(parser.DefaultHostRPS, parser.DefaultHostBurst)
+	fast := runConfig{parserRateLimit: parser.RateLimit{RPS: 10_000, Burst: 10_000}}
 
 	var articles []database.ArticleForContentBackfill
 	for _, src := range []string{"src-a", "src-b"} {
@@ -1867,13 +1988,14 @@ func TestRunContentBackfill_BudgetIsPerSource(t *testing.T) {
 			})
 		}
 	}
-	// A genuine extraction failure in the same run, to tell the two apart.
+	// A genuine permanent extraction failure in the same run, to tell the two
+	// apart from a transient budget refusal.
 	articles = append(articles, database.ArticleForContentBackfill{
 		URLHash: "src-a-broken", URL: brokenServer.URL, SourceID: "src-a",
 	})
 	db := &mockStore{contentArticles: articles}
 
-	if err := runContentBackfill(context.Background(), db, 2); err != nil {
+	if err := runContentBackfill(context.Background(), db, 2, fast); err != nil {
 		t.Fatalf("runContentBackfill: %v", err)
 	}
 	sourceOf := map[string]string{}
@@ -1909,8 +2031,8 @@ func TestProcessContentBackfill_RefusedByBudget(t *testing.T) {
 	refuse := func(sourceID string, _ database.ContentUpdate) bool { gotSource = sourceID; return false }
 	article := database.ArticleForContentBackfill{URLHash: "hash-1", URL: webServer.URL, SourceID: "src-x"}
 
-	if processContentBackfill(context.Background(), parser.NewContentExtractor(), article, refuse) {
-		t.Error("expected false when the queue refuses the update")
+	if got := processContentBackfill(context.Background(), parser.NewContentExtractor(parser.RateLimit{}), article, refuse); got != backfillRetryLater {
+		t.Errorf("expected backfillRetryLater when the queue refuses the update, got %v", got)
 	}
 	if gotSource != "src-x" {
 		t.Errorf("queue got source %q, want src-x", gotSource)

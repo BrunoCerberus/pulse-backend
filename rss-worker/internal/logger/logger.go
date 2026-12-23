@@ -120,10 +120,13 @@ func Errorf(format string, args ...any) {
 	logf(slog.LevelError, format, args...)
 }
 
-// Fatalf logs at ERROR level (slog has no fatal) and exits the process.
+// Fatalf logs at ERROR level with a `fatal` marker and exits the process.
+// slog has no fatal level, so the marker is what distinguishes fatal records
+// from ordinary errors in aggregation; SetLevel(LevelFatal) still controls
+// visibility.
 func Fatalf(format string, args ...any) {
 	l := get()
-	l.Log(context.Background(), slog.LevelError, fmt.Sprintf(format, args...))
+	l.Log(context.Background(), slog.LevelError, fmt.Sprintf(format, args...), "fatal", true)
 	os.Exit(1)
 }
 

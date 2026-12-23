@@ -62,40 +62,48 @@ const (
 	contentBackfillWorkers = 3
 )
 
-// Backfill attempt-tracking defaults. Override via main() using values from
-// config.Load() so tests can exercise run*Backfill without requiring SUPABASE
-// environment variables.
-var (
-	backfillMaxAttempts   = 3
-	backfillCooldownHours = 24
-)
+// runConfig carries the env-derived runtime knobs for the fetch and backfill
+// commands. Values are threaded in rather than held in package globals so
+// tests can inject their own without mutating shared state.
+type runConfig struct {
+	parserRateLimit         parser.RateLimit
+	backfillMaxAttempts     int
+	backfillCooldownHours   int
+	circuitFailureThreshold int
+	circuitBaseBackoffHours int
+	circuitMaxBackoffHours  int
+}
 
-// Circuit breaker defaults; main() overrides from config at startup so runFetch
-// and tests can share the same knobs without reloading config.
-var (
-	circuitFailureThreshold = 5
-	circuitBaseBackoffHours = 1
-	circuitMaxBackoffHours  = 24
-)
+// newRunConfig derives a runConfig from the validated environment config.
+func newRunConfig(cfg *config.Config) runConfig {
+	return runConfig{
+		parserRateLimit:         parser.RateLimit{RPS: cfg.HostRateLimitRPS, Burst: cfg.HostRateLimitBurst},
+		backfillMaxAttempts:     cfg.BackfillMaxAttempts,
+		backfillCooldownHours:   cfg.BackfillCooldownHours,
+		circuitFailureThreshold: cfg.CircuitFailureThreshold,
+		circuitBaseBackoffHours: cfg.CircuitBaseBackoffHours,
+		circuitMaxBackoffHours:  cfg.CircuitMaxBackoffHours,
+	}
+}
 
 // Store abstracts the database operations used by the worker commands.
 // This allows testing with mock implementations and decouples main from
 // the concrete database.Client type.
 type Store interface {
-	GetActiveSources() ([]models.Source, error)
-	InsertArticles(articles []*models.Article) (inserted int, skipped int, err error)
-	BatchUpdateSourceFetchState(updates []database.SourceFetchState) error
-	CreateFetchLog() (*models.FetchLog, error)
-	UpdateFetchLog(log *models.FetchLog) error
-	CleanupOldArticles(daysToKeep int) (int, error)
-	CleanupOldFetchLogs(daysToKeep int) (int, error)
-	CleanupOldImageURLs(daysToKeep int) (int, error)
-	CleanupOldContent(daysToKeep int) (int, error)
-	GetArticlesNeedingOGImage(limit, maxAttempts, cooldownHours, maxAgeDays int) ([]database.ArticleForBackfill, error)
-	BatchUpdateArticleImages(updates []database.ImageUpdate) error
-	GetArticlesNeedingContent(limit, maxAttempts, cooldownHours, maxAgeDays int) ([]database.ArticleForContentBackfill, error)
-	BatchUpdateArticleContent(updates []database.ContentUpdate) error
-	BumpBackfillAttempts(urlHashes []string, kind string) error
+	GetActiveSources(ctx context.Context) ([]models.Source, error)
+	InsertArticles(ctx context.Context, articles []*models.Article) (inserted int, skipped int, err error)
+	BatchUpdateSourceFetchState(ctx context.Context, updates []database.SourceFetchState) error
+	CreateFetchLog(ctx context.Context) (*models.FetchLog, error)
+	UpdateFetchLog(ctx context.Context, log *models.FetchLog) error
+	CleanupOldArticles(ctx context.Context, daysToKeep int) (int, error)
+	CleanupOldFetchLogs(ctx context.Context, daysToKeep int) (int, error)
+	CleanupOldImageURLs(ctx context.Context, daysToKeep int) (int, error)
+	CleanupOldContent(ctx context.Context, daysToKeep int) (int, error)
+	GetArticlesNeedingOGImage(ctx context.Context, limit, maxAttempts, cooldownHours, maxAgeDays int) ([]database.ArticleForBackfill, error)
+	BatchUpdateArticleImages(ctx context.Context, updates []database.ImageUpdate) error
+	GetArticlesNeedingContent(ctx context.Context, limit, maxAttempts, cooldownHours, maxAgeDays int) ([]database.ArticleForContentBackfill, error)
+	BatchUpdateArticleContent(ctx context.Context, updates []database.ContentUpdate) error
+	BumpBackfillAttempts(ctx context.Context, urlHashes []string, kind string) error
 }
 
 // nextCircuitOpenUntil returns the time the circuit should stay open after
@@ -109,15 +117,16 @@ func nextCircuitOpenUntil(now time.Time, failures, threshold, baseHours, maxHour
 		return nil
 	}
 	exp := failures - threshold
-	// Cap the shift so `baseHours << exp` can't overflow int.
+	// Cap the shift so the exponent cannot grow unbounded.
 	// (`exp` is already non-negative because of the `failures < threshold` guard above.)
 	const maxShift = 30
 	if exp > maxShift {
 		exp = maxShift
 	}
-	delay := baseHours << exp
-	if maxHours > 0 && delay > maxHours {
-		delay = maxHours
+	// int64 arithmetic keeps `baseHours << exp` safe even where int is 32-bit.
+	delay := int64(baseHours) << exp
+	if maxHours > 0 && delay > int64(maxHours) {
+		delay = int64(maxHours)
 	}
 	t := now.Add(time.Duration(delay) * time.Hour)
 	return &t
@@ -126,7 +135,7 @@ func nextCircuitOpenUntil(now time.Time, failures, threshold, baseHours, maxHour
 // buildSourceFetchState derives the next persisted state for a source from its
 // previous state and the outcome of the current fetch. Pure function — callers
 // pass `now` so tests can assert exact timestamps.
-func buildSourceFetchState(source models.Source, result models.FetchResult, now time.Time) database.SourceFetchState {
+func buildSourceFetchState(source models.Source, result models.FetchResult, now time.Time, rc runConfig) database.SourceFetchState {
 	state := database.SourceFetchState{ID: source.ID}
 
 	if result.Error == nil {
@@ -154,9 +163,9 @@ func buildSourceFetchState(source models.Source, result models.FetchResult, now 
 	state.CircuitOpenUntil = nextCircuitOpenUntil(
 		now,
 		state.ConsecutiveFailures,
-		circuitFailureThreshold,
-		circuitBaseBackoffHours,
-		circuitMaxBackoffHours,
+		rc.circuitFailureThreshold,
+		rc.circuitBaseBackoffHours,
+		rc.circuitMaxBackoffHours,
 	)
 	state.ETag = source.ETag
 	state.LastModified = source.LastModified
@@ -172,18 +181,36 @@ type backfillConfig[T any] struct {
 	maxAttempts   int
 	cooldownHours int
 	maxWorkers    int
-	fetch         func(limit, maxAttempts, cooldownHours int) ([]T, error)
-	process       func(ctx context.Context, item T) bool
+	fetch         func(ctx context.Context, limit, maxAttempts, cooldownHours int) ([]T, error)
+	process       func(ctx context.Context, item T) backfillResult
 	hashOf        func(item T) string
-	bumpAttempts  func(hashes []string, kind string) error
+	bumpAttempts  func(ctx context.Context, hashes []string, kind string) error
 }
+
+// backfillResult is the per-item outcome of a backfill process step. The
+// attempt counter advances for every outcome except backfillRetryLater, so a
+// transient failure never burns an article's retry budget.
+type backfillResult int
+
+const (
+	// backfillUpdated: an update was queued; no attempt charged.
+	backfillUpdated backfillResult = iota
+	// backfillNoUpdate: processed but nothing changed, or the page is
+	// permanently unavailable; the attempt counter advances so the item
+	// eventually retires.
+	backfillNoUpdate
+	// backfillRetryLater: the item could not be processed this run (transient
+	// fetch failure, or its source's byte budget is exhausted); no attempt
+	// charged, it stays a candidate for the next run.
+	backfillRetryLater
+)
 
 // backfillOutcome carries the per-item result out of the worker pool so the
 // caller can tell which articles were attempted-but-failed and persist an
 // attempt bump for them.
 type backfillOutcome struct {
-	updated bool
-	hash    string // url_hash of the attempted item; "" when skipped by cancel
+	result backfillResult
+	hash   string // url_hash of the attempted item; "" when skipped by cancel
 }
 
 // runBackfill executes a generic backfill operation: fetch items, then process
@@ -196,7 +223,7 @@ func runBackfill[T any](baseCtx context.Context, cfg backfillConfig[T]) error {
 	ctx, cancel := context.WithTimeout(baseCtx, cfg.timeout)
 	defer cancel()
 
-	items, err := cfg.fetch(cfg.limit, cfg.maxAttempts, cfg.cooldownHours)
+	items, err := cfg.fetch(ctx, cfg.limit, cfg.maxAttempts, cfg.cooldownHours)
 	if err != nil {
 		return fmt.Errorf("failed to get items for %s backfill: %w", cfg.name, err)
 	}
@@ -222,12 +249,12 @@ func runBackfill[T any](baseCtx context.Context, cfg backfillConfig[T]) error {
 				case <-ctx.Done():
 					// Skipped due to cancellation: empty hash so we don't
 					// penalize the article for a shutdown we caused.
-					results <- backfillOutcome{updated: false, hash: ""}
+					results <- backfillOutcome{result: backfillNoUpdate, hash: ""}
 					return
 				default:
 					results <- backfillOutcome{
-						updated: cfg.process(ctx, item),
-						hash:    cfg.hashOf(item),
+						result: cfg.process(ctx, item),
+						hash:   cfg.hashOf(item),
 					}
 				}
 			}
@@ -259,11 +286,11 @@ func runBackfill[T any](baseCtx context.Context, cfg backfillConfig[T]) error {
 	var updatedCount, skippedCount int
 	var failedHashes []string
 	for r := range results {
-		if r.updated {
+		if r.result == backfillUpdated {
 			updatedCount++
 		} else {
 			skippedCount++
-			if r.hash != "" {
+			if r.hash != "" && r.result != backfillRetryLater {
 				failedHashes = append(failedHashes, r.hash)
 			}
 		}
@@ -272,7 +299,7 @@ func runBackfill[T any](baseCtx context.Context, cfg backfillConfig[T]) error {
 	// Persist one attempt per failed article so the next run honors the
 	// cooldown and eventually gives up once max_attempts is reached.
 	if len(failedHashes) > 0 && cfg.bumpAttempts != nil {
-		if err := cfg.bumpAttempts(failedHashes, cfg.kind); err != nil {
+		if err := cfg.bumpAttempts(ctx, failedHashes, cfg.kind); err != nil {
 			logger.Warnf("Failed to bump %s backfill attempts: %v", cfg.name, err)
 		}
 	}
@@ -294,24 +321,13 @@ func main() {
 	// On Linux/macOS, Unsetenv with a non-empty name cannot return an error.
 	_ = os.Unsetenv("SUPABASE_SERVICE_ROLE_KEY")
 
-	// Apply env-driven per-host rate limit before constructing any HTTP
-	// clients so every parser/extractor picks up the override.
-	parser.SetHostRateLimit(cfg.HostRateLimitRPS, cfg.HostRateLimitBurst)
-
-	// Propagate backfill attempt-tracking knobs to package vars so run*Backfill
-	// picks them up without reloading config.
-	backfillMaxAttempts = cfg.BackfillMaxAttempts
-	backfillCooldownHours = cfg.BackfillCooldownHours
-
-	// Propagate circuit breaker knobs so buildSourceFetchState uses the
-	// env-driven values without re-reading config per source.
-	circuitFailureThreshold = cfg.CircuitFailureThreshold
-	circuitBaseBackoffHours = cfg.CircuitBaseBackoffHours
-	circuitMaxBackoffHours = cfg.CircuitMaxBackoffHours
+	// Apply env-driven per-host rate limit and propagate backfill / circuit
+	// knobs through one config bundle instead of package globals.
+	rc := newRunConfig(cfg)
 
 	// Initialize components
 	var db Store = database.NewClient(cfg)
-	rssParser := parser.New()
+	rssParser := parser.New(rc.parserRateLimit)
 
 	// Signal-aware root context: SIGINT/SIGTERM cancels in-flight work so
 	// GitHub Actions cancellations or runner rotations exit cleanly.
@@ -328,27 +344,29 @@ func main() {
 	runID := newRunID()
 	logger.With("run_id", runID, "command", command).Info("run_started")
 
-	// Check for special commands
-	if len(os.Args) > 1 {
-		switch os.Args[1] {
-		case "cleanup":
-			runCleanup(baseCtx, db, cfg)
-			return
-		case "backfill-images":
-			if err := runOGImageBackfill(baseCtx, db, cfg.ImagePruneDays); err != nil && !errors.Is(err, context.Canceled) {
-				logger.Fatalf("Image backfill failed: %v", err)
-			}
-			return
-		case "backfill-content":
-			if err := runContentBackfill(baseCtx, db, cfg.ContentPruneDays); err != nil && !errors.Is(err, context.Canceled) {
-				logger.Fatalf("Content backfill failed: %v", err)
-			}
-			return
+	switch command {
+	case "fetch":
+		// Main fetch process below.
+	case "cleanup":
+		runCleanup(baseCtx, db, cfg)
+		return
+	case "backfill-images":
+		if err := runOGImageBackfill(baseCtx, db, cfg.ImagePruneDays, rc); err != nil && !errors.Is(err, context.Canceled) {
+			logger.Fatalf("Image backfill failed: %v", err)
 		}
+		return
+	case "backfill-content":
+		if err := runContentBackfill(baseCtx, db, cfg.ContentPruneDays, rc); err != nil && !errors.Is(err, context.Canceled) {
+			logger.Fatalf("Content backfill failed: %v", err)
+		}
+		return
+	default:
+		logger.Fatalf("unknown command %q: expected fetch, cleanup, backfill-images, or backfill-content", command)
+		return
 	}
 
 	// Run the main fetch process
-	if err := runFetch(baseCtx, db, rssParser, cfg.MaxConcurrent); err != nil && !errors.Is(err, context.Canceled) {
+	if err := runFetch(baseCtx, db, rssParser, cfg.MaxConcurrent, rc); err != nil && !errors.Is(err, context.Canceled) {
 		logger.Fatalf("Fetch failed: %v", err)
 	}
 
@@ -362,12 +380,12 @@ func main() {
 // Individual source failures are logged but do not cause the function to return
 // an error. The function only returns an error for critical failures such as
 // being unable to retrieve the source list.
-func runFetch(baseCtx context.Context, db Store, rssParser *parser.Parser, maxConcurrent int) error {
+func runFetch(baseCtx context.Context, db Store, rssParser *parser.Parser, maxConcurrent int, rc runConfig) error {
 	ctx, cancel := context.WithTimeout(baseCtx, fetchTimeout)
 	defer cancel()
 
 	// Create fetch log
-	fetchLog, err := db.CreateFetchLog()
+	fetchLog, err := db.CreateFetchLog(ctx)
 	if err != nil {
 		logger.Warnf("Failed to create fetch log: %v", err)
 		// Continue anyway, logging is not critical
@@ -379,11 +397,11 @@ func runFetch(baseCtx context.Context, db Store, rssParser *parser.Parser, maxCo
 	}
 
 	// Get active sources
-	sources, err := db.GetActiveSources()
+	sources, err := db.GetActiveSources(ctx)
 	if err != nil {
 		fetchLog.Status = "failed"
 		fetchLog.Errors = append(fetchLog.Errors, fmt.Sprintf("Failed to get sources: %v", err))
-		if logErr := db.UpdateFetchLog(fetchLog); logErr != nil {
+		if logErr := db.UpdateFetchLog(ctx, fetchLog); logErr != nil {
 			logger.Warnf("Failed to update fetch log: %v", logErr)
 		}
 		return fmt.Errorf("failed to get sources: %w", err)
@@ -458,12 +476,12 @@ func runFetch(baseCtx context.Context, db Store, rssParser *parser.Parser, maxCo
 		// Persist per-source state for every source (success or failure) so
 		// the circuit breaker counter advances/resets and cache validators
 		// are captured or preserved.
-		fetchStateUpdates = append(fetchStateUpdates, buildSourceFetchState(result.Source, result, now))
+		fetchStateUpdates = append(fetchStateUpdates, buildSourceFetchState(result.Source, result, now, rc))
 	}
 
 	// One round-trip to record all per-source state changes.
 	if len(fetchStateUpdates) > 0 {
-		if err := db.BatchUpdateSourceFetchState(fetchStateUpdates); err != nil {
+		if err := db.BatchUpdateSourceFetchState(ctx, fetchStateUpdates); err != nil {
 			logger.Warnf("Failed to batch update source fetch state: %v", err)
 		}
 	}
@@ -483,7 +501,7 @@ func runFetch(baseCtx context.Context, db Store, rssParser *parser.Parser, maxCo
 	}
 
 	if fetchLog.ID != "" {
-		if logErr := db.UpdateFetchLog(fetchLog); logErr != nil {
+		if logErr := db.UpdateFetchLog(ctx, fetchLog); logErr != nil {
 			logger.Warnf("Failed to update fetch log: %v", logErr)
 		}
 	}
@@ -523,7 +541,7 @@ func processSource(ctx context.Context, db Store, rssParser *parser.Parser, sour
 	result.ArticlesFetched = len(parseResult.Articles)
 
 	// Insert articles (may return partial results alongside an error)
-	inserted, skipped, err := db.InsertArticles(parseResult.Articles)
+	inserted, skipped, err := db.InsertArticles(ctx, parseResult.Articles)
 	result.ArticlesInserted = inserted
 	result.ArticlesSkipped = skipped
 	if err != nil {
@@ -557,7 +575,7 @@ func runCleanup(ctx context.Context, db Store, cfg *config.Config) {
 
 	logger.Infof("🧹 Running cleanup (keeping %d days of articles)", cfg.ArticleRetentionDays)
 
-	deleted, err := db.CleanupOldArticles(cfg.ArticleRetentionDays)
+	deleted, err := db.CleanupOldArticles(ctx, cfg.ArticleRetentionDays)
 	if err != nil {
 		logger.Fatalf("Cleanup failed: %v", err)
 	}
@@ -565,7 +583,7 @@ func runCleanup(ctx context.Context, db Store, cfg *config.Config) {
 	logger.Infof("✅ Cleanup complete: deleted %d old articles", deleted)
 
 	// Clean up old fetch logs (non-fatal on error)
-	logsDeleted, err := db.CleanupOldFetchLogs(cfg.ArticleRetentionDays)
+	logsDeleted, err := db.CleanupOldFetchLogs(ctx, cfg.ArticleRetentionDays)
 	if err != nil {
 		logger.Warnf("Failed to cleanup old fetch logs: %v", err)
 	} else {
@@ -575,7 +593,7 @@ func runCleanup(ctx context.Context, db Store, cfg *config.Config) {
 	// Prune image URLs on articles older than ImagePruneDays (non-fatal).
 	// The backfill candidate query uses the same cutoff so the worker won't
 	// re-fetch og:images for articles whose URLs were just nulled here.
-	imgPruned, err := db.CleanupOldImageURLs(cfg.ImagePruneDays)
+	imgPruned, err := db.CleanupOldImageURLs(ctx, cfg.ImagePruneDays)
 	if err != nil {
 		logger.Warnf("Failed to prune old image URLs: %v", err)
 	} else {
@@ -587,7 +605,7 @@ func runCleanup(ctx context.Context, db Store, cfg *config.Config) {
 	// iOS must handle NULL content gracefully (placeholder / "view on source" /
 	// summary fallback). The backfill candidate query uses the same cutoff so
 	// the worker doesn't re-extract content that was just nulled here.
-	contentPruned, err := db.CleanupOldContent(cfg.ContentPruneDays)
+	contentPruned, err := db.CleanupOldContent(ctx, cfg.ContentPruneDays)
 	if err != nil {
 		logger.Warnf("Failed to prune old content: %v", err)
 	} else {
@@ -609,8 +627,8 @@ func runCleanup(ctx context.Context, db Store, cfg *config.Config) {
 // urls) so the backfill candidate set and the prune cutoff stay in lockstep
 // — otherwise the worker would re-fetch og:images for articles whose URLs
 // were nulled by the daily prune.
-func runOGImageBackfill(ctx context.Context, db Store, imagePruneDays int) error {
-	ogExtractor := parser.NewOGImageExtractor()
+func runOGImageBackfill(ctx context.Context, db Store, imagePruneDays int, rc runConfig) error {
+	ogExtractor := parser.NewOGImageExtractor(rc.parserRateLimit)
 
 	var (
 		mu      sync.Mutex
@@ -627,24 +645,24 @@ func runOGImageBackfill(ctx context.Context, db Store, imagePruneDays int) error
 		kind:          "image",
 		timeout:       ogImageBackfillTimeout,
 		limit:         ogImageBackfillLimit,
-		maxAttempts:   backfillMaxAttempts,
-		cooldownHours: backfillCooldownHours,
+		maxAttempts:   rc.backfillMaxAttempts,
+		cooldownHours: rc.backfillCooldownHours,
 		maxWorkers:    ogImageBackfillWorkers,
-		fetch: func(limit, maxAttempts, cooldownHours int) ([]database.ArticleForBackfill, error) {
-			return db.GetArticlesNeedingOGImage(limit, maxAttempts, cooldownHours, imagePruneDays)
+		fetch: func(ctx context.Context, limit, maxAttempts, cooldownHours int) ([]database.ArticleForBackfill, error) {
+			return db.GetArticlesNeedingOGImage(ctx, limit, maxAttempts, cooldownHours, imagePruneDays)
 		},
-		process: func(ctx context.Context, article database.ArticleForBackfill) bool {
+		process: func(ctx context.Context, article database.ArticleForBackfill) backfillResult {
 			return processOGImageBackfill(ctx, ogExtractor, article, queue)
 		},
 		hashOf:       func(a database.ArticleForBackfill) string { return a.URLHash },
 		bumpAttempts: db.BumpBackfillAttempts,
 	})
 
-	// Flush whatever was queued even if runBackfill errored or was canceled —
+	// Flush whatever was queued even if runBackfill errored or was canceled -
 	// partial progress is more valuable than none. Articles whose writes fail
 	// here keep `image_url IS NULL` and resurface in the next run's candidate
 	// set, so there's no risk of permanent loss.
-	if flushErr := flushUpdates(pending, db.BatchUpdateArticleImages); flushErr != nil {
+	if flushErr := flushUpdates(ctx, pending, db.BatchUpdateArticleImages); flushErr != nil {
 		logger.Warnf("Failed to flush og:image updates (%d queued): %v", len(pending), flushErr)
 	} else if len(pending) > 0 {
 		logger.Infof("Flushed %d og:image updates", len(pending))
@@ -656,25 +674,28 @@ func runOGImageBackfill(ctx context.Context, db Store, imagePruneDays int) error
 // processOGImageBackfill attempts to extract the og:image URL from a single
 // article's webpage. If a valid image is found and differs from the current
 // image, enqueues an ImageUpdate for the caller to batch-write later.
-// Returns true if an update was queued.
-func processOGImageBackfill(ctx context.Context, ogExtractor *parser.OGImageExtractor, article database.ArticleForBackfill, queue func(database.ImageUpdate)) bool {
+func processOGImageBackfill(ctx context.Context, ogExtractor *parser.OGImageExtractor, article database.ArticleForBackfill, queue func(database.ImageUpdate)) backfillResult {
 	articleLog := logger.With("kind", "og_image", "url_hash", article.URLHash, "url", article.URL)
 
 	ogImage, err := ogExtractor.ExtractOGImage(ctx, article.URL)
 	if err != nil {
+		if parser.IsTransient(err) {
+			articleLog.Info("backfill_transient", "err", err.Error())
+			return backfillRetryLater
+		}
 		articleLog.Info("backfill_fetch_error", "err", err.Error())
-		return false
+		return backfillNoUpdate
 	}
 
 	if ogImage == "" {
 		articleLog.Debug("backfill_not_found")
-		return false
+		return backfillNoUpdate
 	}
 
 	// Only update if og:image is different from current image
 	if article.ImageURL != nil && ogImage == *article.ImageURL {
 		articleLog.Debug("backfill_same_image")
-		return false
+		return backfillNoUpdate
 	}
 
 	queue(database.ImageUpdate{
@@ -682,13 +703,13 @@ func processOGImageBackfill(ctx context.Context, ogExtractor *parser.OGImageExtr
 		ImageURL: ogImage,
 	})
 	articleLog.Info("backfill_queued", "og_image", ogImage)
-	return true
+	return backfillUpdated
 }
 
 // flushUpdates writes queued updates in chunks of database.BatchSize,
 // accumulating per-batch errors so one bad chunk doesn't drop the rest.
 // `flush` is the batch RPC (image or content updates).
-func flushUpdates[T any](updates []T, flush func([]T) error) error {
+func flushUpdates[T any](ctx context.Context, updates []T, flush func(context.Context, []T) error) error {
 	if len(updates) == 0 {
 		return nil
 	}
@@ -698,7 +719,7 @@ func flushUpdates[T any](updates []T, flush func([]T) error) error {
 		if end > len(updates) {
 			end = len(updates)
 		}
-		if err := flush(updates[i:end]); err != nil {
+		if err := flush(ctx, updates[i:end]); err != nil {
 			errs = append(errs, fmt.Errorf("batch %d-%d: %w", i, end, err))
 		}
 	}
@@ -724,8 +745,8 @@ func flushUpdates[T any](updates []T, flush func([]T) error) error {
 // hostile feed can also serve short pages at fetch time and huge ones here.
 // An article refused for budget is deferred, not failed: it is not charged a
 // backfill attempt, so a later run with a fresh budget can still fill it.
-func runContentBackfill(ctx context.Context, db Store, contentPruneDays int) error {
-	contentExtractor := parser.NewContentExtractor()
+func runContentBackfill(ctx context.Context, db Store, contentPruneDays int, rc runConfig) error {
+	contentExtractor := parser.NewContentExtractor(rc.parserRateLimit)
 
 	var (
 		mu       sync.Mutex
@@ -744,19 +765,10 @@ func runContentBackfill(ctx context.Context, db Store, contentPruneDays int) err
 		pending = append(pending, update)
 		return true
 	}
-	bumpFailures := func(hashes []string, kind string) error {
-		mu.Lock()
-		failed := make([]string, 0, len(hashes))
-		for _, h := range hashes {
-			if !deferred[h] {
-				failed = append(failed, h)
-			}
-		}
-		mu.Unlock()
-		if len(failed) == 0 {
-			return nil
-		}
-		return db.BumpBackfillAttempts(failed, kind)
+	// Deferred items are reported backfillRetryLater and never reach
+	// failedHashes, so no filtering is needed here.
+	bumpFailures := func(ctx context.Context, hashes []string, kind string) error {
+		return db.BumpBackfillAttempts(ctx, hashes, kind)
 	}
 
 	err := runBackfill(ctx, backfillConfig[database.ArticleForContentBackfill]{
@@ -764,23 +776,23 @@ func runContentBackfill(ctx context.Context, db Store, contentPruneDays int) err
 		kind:          "content",
 		timeout:       contentBackfillTimeout,
 		limit:         contentBackfillLimit,
-		maxAttempts:   backfillMaxAttempts,
-		cooldownHours: backfillCooldownHours,
+		maxAttempts:   rc.backfillMaxAttempts,
+		cooldownHours: rc.backfillCooldownHours,
 		maxWorkers:    contentBackfillWorkers,
-		fetch: func(limit, maxAttempts, cooldownHours int) ([]database.ArticleForContentBackfill, error) {
-			return db.GetArticlesNeedingContent(limit, maxAttempts, cooldownHours, contentPruneDays)
+		fetch: func(ctx context.Context, limit, maxAttempts, cooldownHours int) ([]database.ArticleForContentBackfill, error) {
+			return db.GetArticlesNeedingContent(ctx, limit, maxAttempts, cooldownHours, contentPruneDays)
 		},
-		process: func(ctx context.Context, article database.ArticleForContentBackfill) bool {
+		process: func(ctx context.Context, article database.ArticleForContentBackfill) backfillResult {
 			return processContentBackfill(ctx, contentExtractor, article, queue)
 		},
 		hashOf:       func(a database.ArticleForContentBackfill) string { return a.URLHash },
 		bumpAttempts: bumpFailures,
 	})
 
-	// Flush whatever was queued even on error/cancel — same rationale as the
+	// Flush whatever was queued even on error/cancel - same rationale as the
 	// image backfill: partial progress beats none, and unflushed articles
 	// resurface in the next run's candidate set naturally.
-	if flushErr := flushUpdates(pending, db.BatchUpdateArticleContent); flushErr != nil {
+	if flushErr := flushUpdates(ctx, pending, db.BatchUpdateArticleContent); flushErr != nil {
 		logger.Warnf("Failed to flush content updates (%d queued): %v", len(pending), flushErr)
 	} else if len(pending) > 0 {
 		logger.Infof("Flushed %d content updates", len(pending))
@@ -791,26 +803,30 @@ func runContentBackfill(ctx context.Context, db Store, contentPruneDays int) err
 
 // processContentBackfill uses go-readability to extract the main text content
 // from a single article's webpage. If valid content is extracted, enqueues
-// a ContentUpdate for the caller to batch-write later. Returns true if an
-// update was queued; queue refuses it once the article's source has spent its
-// byte budget for the run (the caller then defers it rather than failing it).
+// a ContentUpdate for the caller to batch-write later. queue refuses it once
+// the article's source has spent its byte budget for the run; the caller then
+// defers it (backfillRetryLater) rather than failing it.
 //
 // Applies parser.SanitizeContent with the per-source-aware effective cap so
-// backfilled content matches what initial-parse writes would have stored —
+// backfilled content matches what initial-parse writes would have stored -
 // without this clamp the backfill path could silently insert arbitrarily
 // large content from go-readability, bypassing the parser's defences.
-func processContentBackfill(ctx context.Context, contentExtractor *parser.ContentExtractor, article database.ArticleForContentBackfill, queue func(sourceID string, update database.ContentUpdate) bool) bool {
+func processContentBackfill(ctx context.Context, contentExtractor *parser.ContentExtractor, article database.ArticleForContentBackfill, queue func(sourceID string, update database.ContentUpdate) bool) backfillResult {
 	articleLog := logger.With("kind", "content", "url_hash", article.URLHash, "url", article.URL)
 
 	content, err := contentExtractor.ExtractTextContent(ctx, article.URL)
 	if err != nil {
+		if parser.IsTransient(err) {
+			articleLog.Info("backfill_transient", "err", err.Error())
+			return backfillRetryLater
+		}
 		articleLog.Info("backfill_fetch_error", "err", err.Error())
-		return false
+		return backfillNoUpdate
 	}
 
 	if content == "" {
 		articleLog.Debug("backfill_not_found")
-		return false
+		return backfillNoUpdate
 	}
 
 	var perSourceCap *int
@@ -821,8 +837,8 @@ func processContentBackfill(ctx context.Context, contentExtractor *parser.Conten
 
 	if !queue(article.SourceID, database.ContentUpdate{URLHash: article.URLHash, Content: content}) {
 		articleLog.Info("backfill_over_source_budget", "source_id", article.SourceID, "chars", len(content))
-		return false
+		return backfillRetryLater
 	}
 	articleLog.Info("backfill_queued", "chars", len(content))
-	return true
+	return backfillUpdated
 }
