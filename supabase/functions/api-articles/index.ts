@@ -34,8 +34,10 @@
  */
 import { corsHeaders, handleCors } from "../_shared/cors.ts";
 import { CacheDurations, cacheHeaders } from "../_shared/cache.ts";
+import { corsJsonHeaders, jsonError, jsonResponse, methodGuard } from "../_shared/http.ts";
 import { checkConditionalRequest, generateETag } from "../_shared/etag.ts";
 import { getCached, setCached } from "../_shared/memory-cache.ts";
+import { deleteInflight, getInflight, setInflight } from "../_shared/inflight.ts";
 import {
   buildCacheKey,
   fetchFromSupabase,
@@ -109,8 +111,6 @@ interface ArticlesPage extends ProxyResult {
   etag: string;
 }
 
-const inflight = new Map<string, Promise<ArticlesPage>>();
-
 /**
  * Caches the whole upstream result, not just the body: nearly every list page
  * is a 206 whose `Content-Range` must replay with it (the reason
@@ -142,7 +142,7 @@ function loadArticles(req: Request, cfg: ProxyConfig): Promise<ArticlesPage> {
   const cached = getCached(key);
   if (cached !== null) return Promise.resolve(decodePage(cached));
 
-  let pending = inflight.get(key);
+  let pending = getInflight<ArticlesPage>(key);
   if (!pending) {
     pending = fetchFromSupabase(req, cfg)
       .then(async (result) => {
@@ -153,8 +153,8 @@ function loadArticles(req: Request, cfg: ProxyConfig): Promise<ArticlesPage> {
         }
         return page;
       })
-      .finally(() => inflight.delete(key));
-    inflight.set(key, pending);
+      .finally(() => deleteInflight(key));
+    setInflight(key, pending);
   }
   return pending;
 }
@@ -163,90 +163,66 @@ export async function handler(req: Request): Promise<Response> {
   const corsResponse = handleCors(req);
   if (corsResponse) return corsResponse;
 
-  if (req.method !== "GET") {
-    return new Response(JSON.stringify({ error: "Method not allowed" }), {
-      status: 405,
-      headers: { ...corsHeaders, "Content-Type": "application/json" },
-    });
-  }
+  const notAllowed = methodGuard(req);
+  if (notAllowed) return notAllowed;
 
   const oversized = tooLong(req, corsHeaders);
   if (oversized) return oversized;
 
   // A malformed `id` is dropped by the proxy's validator, which would turn a
-  // single-article lookup into an unfiltered list — and the client takes the
+  // single-article lookup into an unfiltered list - and the client takes the
   // first row, i.e. silently the wrong article. Answer with an empty set.
   // Uses the permissive `isUuidFilter` on purpose: it mirrors exactly what
   // `paramValidators.id` will accept, so this fires for the values that would
-  // actually be dropped. Shapes like `in.(…)` survive validation and stay
-  // honest filters — they just don't get the detail projection.
+  // actually be dropped. Shapes like `in.(...)` survive validation and stay
+  // honest filters - they just don't get the detail projection.
   const rawId = new URL(req.url).searchParams.get("id");
   if (rawId !== null && rawId !== "" && !isUuidFilter(rawId)) {
-    return new Response(JSON.stringify([]), {
-      status: 200,
-      headers: {
-        ...corsHeaders,
-        ...cacheHeaders(CacheDurations.ARTICLES),
-        "Content-Type": "application/json",
-      },
-    });
+    return jsonResponse(
+      "[]",
+      200,
+      corsJsonHeaders(
+        cacheHeaders(CacheDurations.ARTICLES),
+      ),
+    );
   }
 
   try {
     const result = await loadArticles(req, configFor(req));
 
-    // ETag/304 only on success — never cache or echo error bodies (which would
+    // ETag/304 only on success - never cache or echo error bodies (which would
     // pin clients to a stale error state on `If-None-Match` replay, and may
     // leak PostgREST schema details). All unsuccessful upstream responses are
     // returned with a generic JSON error body.
     if (!isUpstreamSuccess(result.status)) {
-      return new Response(
-        JSON.stringify({ error: "upstream error" }),
-        {
-          status: result.status,
-          headers: { ...corsHeaders, "Content-Type": "application/json" },
-        },
-      );
+      return jsonError(result.status, "upstream error", corsHeaders);
     }
 
     const etag = result.etag;
     if (checkConditionalRequest(req, etag)) {
       return new Response(null, {
         status: 304,
-        headers: {
-          ...corsHeaders,
-          ...cacheHeaders(CacheDurations.ARTICLES),
-          ETag: etag,
-        },
+        headers: corsJsonHeaders(
+          cacheHeaders(CacheDurations.ARTICLES),
+          { ETag: etag },
+        ),
       });
     }
 
-    const headers: Record<string, string> = {
-      ...corsHeaders,
-      ...cacheHeaders(CacheDurations.ARTICLES),
-      "Content-Type": "application/json",
-      ETag: etag,
-    };
+    const headers: Record<string, string> = corsJsonHeaders(
+      cacheHeaders(CacheDurations.ARTICLES),
+      { ETag: etag },
+    );
     if (result.contentRange) {
       headers["Content-Range"] = result.contentRange;
     }
 
-    return new Response(result.data, {
-      status: result.status,
-      headers,
-    });
+    return jsonResponse(result.data, result.status, headers);
   } catch (error) {
     console.error("Error fetching articles:", error);
-    return new Response(
-      JSON.stringify({ error: "Internal server error" }),
-      {
-        status: 500,
-        headers: { ...corsHeaders, "Content-Type": "application/json" },
-      },
-    );
+    return jsonError(500, "Internal server error", corsHeaders);
   }
 }
-
 if (import.meta.main) {
   Deno.serve(handler);
 }

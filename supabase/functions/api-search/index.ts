@@ -28,7 +28,8 @@
  */
 import { corsHeaders, handleCors } from "../_shared/cors.ts";
 import { CacheDurations, cacheHeaders } from "../_shared/cache.ts";
-import { ISO6391_RE, isUpstreamSuccess } from "../_shared/supabase-proxy.ts";
+import { jsonError, jsonResponse, methodGuard } from "../_shared/http.ts";
+import { fetchFromRpc, ISO6391_RE, isUpstreamSuccess } from "../_shared/supabase-proxy.ts";
 
 export const MAX_QUERY_LEN = 200;
 const DEFAULT_LIMIT = 20;
@@ -45,22 +46,17 @@ function parseLimit(raw: string | null): number {
   return Math.min(Math.max(parsed, MIN_LIMIT), MAX_LIMIT);
 }
 
-function parseOffset(raw: string | null): number {
-  const parsed = parseInt(raw ?? "", 10);
-  if (!Number.isFinite(parsed) || parsed < 0) return 0;
-  return Math.min(parsed, MAX_OFFSET);
-}
-
 /**
- * True when the caller paged past MAX_OFFSET. Such a request is "end of
- * results", not "replay page 10000-10019": a client that stops paging on an
- * empty array would otherwise never stop on broad queries. The SQL function
- * enforces the same semantics (LIMIT 0), so a direct RPC call behaves the
- * same way.
+ * Parses `offset`, clamped to MAX_OFFSET. `pastCap` is true when the caller
+ * paged past the cap: such a request is "end of results", not "replay page
+ * 10000-10019", so it gets an empty page rather than a repeat. The SQL
+ * function enforces the same semantics (LIMIT 0), so a direct RPC call
+ * behaves the same way.
  */
-function isOffsetPastCap(raw: string | null): boolean {
+function parseOffset(raw: string | null): { value: number; pastCap: boolean } {
   const parsed = parseInt(raw ?? "", 10);
-  return Number.isFinite(parsed) && parsed > MAX_OFFSET;
+  if (!Number.isFinite(parsed) || parsed < 0) return { value: 0, pastCap: false };
+  return { value: Math.min(parsed, MAX_OFFSET), pastCap: parsed > MAX_OFFSET };
 }
 
 /**
@@ -77,93 +73,60 @@ export async function handler(req: Request): Promise<Response> {
   const corsResponse = handleCors(req);
   if (corsResponse) return corsResponse;
 
-  if (req.method !== "GET") {
-    return new Response(JSON.stringify({ error: "Method not allowed" }), {
-      status: 405,
-      headers: { ...corsHeaders, "Content-Type": "application/json" },
-    });
-  }
+  const notAllowed = methodGuard(req);
+  if (notAllowed) return notAllowed;
 
   try {
-    const supabaseUrl = Deno.env.get("SUPABASE_URL");
-    const supabaseKey = Deno.env.get("SUPABASE_ANON_KEY");
-    if (!supabaseUrl || !supabaseKey) {
-      throw new Error("Supabase configuration missing");
-    }
-
     const requestUrl = new URL(req.url);
     const query = (requestUrl.searchParams.get("q") || "").trim();
     const limit = parseLimit(requestUrl.searchParams.get("limit"));
     const rawOffset = requestUrl.searchParams.get("offset");
-    const offset = parseOffset(rawOffset);
+    const offsetInfo = parseOffset(rawOffset);
     const language = parseLanguage(requestUrl.searchParams.get("language"));
 
     const emptyPage = () =>
-      new Response(JSON.stringify([]), {
-        status: 200,
-        headers: {
-          ...corsHeaders,
-          ...cacheHeaders(CacheDurations.SEARCH),
-          "Content-Type": "application/json",
-        },
+      jsonResponse("[]", 200, {
+        ...corsHeaders,
+        ...cacheHeaders(CacheDurations.SEARCH),
+        "Content-Type": "application/json",
       });
 
     // Reject empty AND oversized queries with an empty result set - same
     // shape as the iOS app already handles, no error path needed. Offsets
     // past the cap get the same empty page: end of results, never a repeat.
-    if (!query || query.length > MAX_QUERY_LEN || isOffsetPastCap(rawOffset)) {
+    //
+    // This endpoint deliberately does NOT call `tooLong`: the 414 guard caps
+    // the whole query string, which would answer oversized *non-Latin* `q`
+    // (multi-byte, so it trips the cap far earlier) with a 414 instead of the
+    // documented empty page. The `q` length cap below already bounds the only
+    // field that reaches the DB.
+    if (!query || query.length > MAX_QUERY_LEN || offsetInfo.pastCap) {
       return emptyPage();
     }
 
-    const rpcUrl = `${supabaseUrl}/rest/v1/rpc/search_articles`;
-    const response = await fetch(rpcUrl, {
-      method: "POST",
-      headers: {
-        apikey: supabaseKey,
-        Authorization: `Bearer ${supabaseKey}`,
-        "Content-Type": "application/json",
-      },
-      body: JSON.stringify({
-        search_query: query,
-        result_limit: limit,
-        search_language: language,
-        result_offset: offset,
-      }),
+    const result = await fetchFromRpc("search_articles", {
+      search_query: query,
+      result_limit: limit,
+      search_language: language,
+      result_offset: offsetInfo.value,
     });
 
     // Mask any unsuccessful upstream response with a generic JSON body, like
     // the other endpoints: the RPC is anon-GRANTed (so nothing is widened),
     // but its raw PostgREST error shape (SQLSTATE, schema names) must not
     // become the endpoint's contract. 200 responses pass through unchanged.
-    if (!isUpstreamSuccess(response.status)) {
-      // Release the unread body (and its connection) instead of leaving it
-      // pending until GC - matters when searches time out under load.
-      await response.body?.cancel().catch(() => {});
-      return new Response(JSON.stringify({ error: "upstream error" }), {
-        status: response.status,
-        headers: { ...corsHeaders, "Content-Type": "application/json" },
-      });
+    if (!isUpstreamSuccess(result.status)) {
+      return jsonError(result.status, "upstream error", corsHeaders);
     }
 
-    const data = await response.text();
-
-    return new Response(data, {
-      status: response.status,
-      headers: {
-        ...corsHeaders,
-        ...cacheHeaders(CacheDurations.SEARCH),
-        "Content-Type": "application/json",
-      },
+    return jsonResponse(result.data, result.status, {
+      ...corsHeaders,
+      ...cacheHeaders(CacheDurations.SEARCH),
+      "Content-Type": "application/json",
     });
   } catch (error) {
     console.error("Error searching articles:", error);
-    return new Response(
-      JSON.stringify({ error: "Internal server error" }),
-      {
-        status: 500,
-        headers: { ...corsHeaders, "Content-Type": "application/json" },
-      },
-    );
+    return jsonError(500, "Internal server error", corsHeaders);
   }
 }
 

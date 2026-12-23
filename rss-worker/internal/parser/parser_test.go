@@ -2,6 +2,7 @@ package parser
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net"
 	"net/http"
@@ -610,7 +611,7 @@ func TestDetermineMediaType(t *testing.T) {
 }
 
 func TestNew(t *testing.T) {
-	p := New()
+	p := New(RateLimit{})
 	if p == nil {
 		t.Fatal("New() returned nil")
 	}
@@ -626,7 +627,7 @@ func TestNew(t *testing.T) {
 }
 
 func TestItemToArticle(t *testing.T) {
-	p := New()
+	p := New(RateLimit{})
 	source := models.Source{
 		ID:         "src-1",
 		Name:       "Test Source",
@@ -888,17 +889,16 @@ func TestItemToArticle(t *testing.T) {
 		},
 	}
 
-	_ = now // used indirectly
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			article := p.itemToArticle(tt.item, source, maxContentLen)
+			article := p.itemToArticle(tt.item, source, maxContentLen, now)
 			tt.check(t, article)
 		})
 	}
 }
 
 func TestItemToArticle_LanguagePropagation(t *testing.T) {
-	p := New()
+	p := New(RateLimit{})
 	source := models.Source{
 		ID:         "src-pt",
 		Name:       "Folha de S.Paulo",
@@ -911,7 +911,7 @@ func TestItemToArticle_LanguagePropagation(t *testing.T) {
 		Link:  "https://example.com/noticia",
 	}
 
-	article := p.itemToArticle(item, source, maxContentLen)
+	article := p.itemToArticle(item, source, maxContentLen, time.Now())
 	if article == nil {
 		t.Fatal("expected article, got nil")
 	}
@@ -952,7 +952,7 @@ func TestParseFeed_BasicRSS(t *testing.T) {
 	defer server.Close()
 	serverURL = server.URL
 
-	p := New()
+	p := New(RateLimit{})
 	source := models.Source{
 		ID:       "src-1",
 		Name:     "Test Source",
@@ -996,7 +996,7 @@ func TestParseFeed_EmptyFeed(t *testing.T) {
 	}))
 	defer server.Close()
 
-	p := New()
+	p := New(RateLimit{})
 	source := models.Source{
 		ID:       "src-1",
 		Name:     "Empty Source",
@@ -1021,7 +1021,7 @@ func TestParseFeed_InvalidFeed(t *testing.T) {
 	}))
 	defer server.Close()
 
-	p := New()
+	p := New(RateLimit{})
 	source := models.Source{
 		ID:       "src-1",
 		Name:     "Bad Source",
@@ -1059,7 +1059,7 @@ func TestParseFeed_ConditionalGET_304ReturnsNotModified(t *testing.T) {
 		LastModified: &lastMod,
 	}
 
-	p := New()
+	p := New(RateLimit{})
 	result, err := p.ParseFeed(context.Background(), source)
 	if err != nil {
 		t.Fatalf("ParseFeed error: %v", err)
@@ -1097,7 +1097,7 @@ func TestParseFeed_ConditionalGET_200CapturesResponseValidators(t *testing.T) {
 	}))
 	defer server.Close()
 
-	p := New()
+	p := New(RateLimit{})
 	result, err := p.ParseFeed(context.Background(), models.Source{
 		ID: "src-1", FeedURL: server.URL, Language: "en",
 	})
@@ -1123,7 +1123,7 @@ func TestParseFeed_ConditionalGET_200WithoutValidators(t *testing.T) {
 	}))
 	defer server.Close()
 
-	p := New()
+	p := New(RateLimit{})
 	// Previously cached, but the origin dropped ETag support. Response values
 	// are authoritative — we should now return empty strings (callers will
 	// clear the stored validators).
@@ -1150,7 +1150,7 @@ func TestParseFeed_ConditionalGET_OmitsHeadersWhenSourceHasNone(t *testing.T) {
 	}))
 	defer server.Close()
 
-	p := New()
+	p := New(RateLimit{})
 	_, err := p.ParseFeed(context.Background(), models.Source{
 		ID: "src-1", FeedURL: server.URL, Language: "en",
 	})
@@ -1222,7 +1222,7 @@ func TestParseFeed_ConditionalGET_CapsValidatorLength(t *testing.T) {
 			}))
 			defer server.Close()
 
-			result, err := New().ParseFeed(context.Background(), models.Source{
+			result, err := New(RateLimit{}).ParseFeed(context.Background(), models.Source{
 				ID: "src-1", FeedURL: server.URL, Language: "en",
 				ETag: c.storedETag, LastModified: c.storedLM,
 			})
@@ -1247,7 +1247,7 @@ func TestParseFeed_ConditionalGET_Non2xxReturnsError(t *testing.T) {
 	}))
 	defer server.Close()
 
-	p := New()
+	p := New(RateLimit{})
 	_, err := p.ParseFeed(context.Background(), models.Source{
 		ID: "src-1", FeedURL: server.URL, Language: "en",
 	})
@@ -1262,7 +1262,7 @@ func TestEnrichWithOGImages_SetsImageURL(t *testing.T) {
 	}))
 	defer server.Close()
 
-	p := New()
+	p := New(RateLimit{})
 	articles := []*models.Article{
 		{URL: server.URL + "/1", Title: "A1"},
 		{URL: server.URL + "/2", Title: "A2"},
@@ -1279,7 +1279,7 @@ func TestEnrichWithOGImages_SetsImageURL(t *testing.T) {
 }
 
 func TestEnrichWithOGImages_EmptyArticles(t *testing.T) {
-	p := New()
+	p := New(RateLimit{})
 	ctx := context.Background()
 	// Should not panic
 	p.enrichWithOGImages(ctx, []*models.Article{})
@@ -1292,7 +1292,7 @@ func TestEnrichWithOGImages_ContextCancelled(t *testing.T) {
 	}))
 	defer server.Close()
 
-	p := New()
+	p := New(RateLimit{})
 	articles := []*models.Article{
 		{URL: server.URL + "/1", Title: "A1"},
 	}
@@ -1315,7 +1315,7 @@ func TestEnrichWithContent_SetsContent(t *testing.T) {
 	}))
 	defer server.Close()
 
-	p := New()
+	p := New(RateLimit{})
 	articles := []*models.Article{
 		{URL: server.URL + "/1", Title: "A1"},
 	}
@@ -1337,7 +1337,7 @@ func TestEnrichWithContent_SkipsArticlesWithContent(t *testing.T) {
 	defer server.Close()
 
 	existingContent := "Existing content"
-	p := New()
+	p := New(RateLimit{})
 	articles := []*models.Article{
 		{URL: server.URL + "/1", Title: "A1", Content: &existingContent},
 	}
@@ -1359,7 +1359,7 @@ func TestFetchOGImageForArticle_Success(t *testing.T) {
 	}))
 	defer server.Close()
 
-	p := New()
+	p := New(RateLimit{})
 	article := &models.Article{URL: server.URL, Title: "Test"}
 
 	ctx := context.Background()
@@ -1377,7 +1377,7 @@ func TestFetchOGImageForArticle_SameAsThumbnail(t *testing.T) {
 	defer server.Close()
 
 	thumb := "https://example.com/thumb.jpg"
-	p := New()
+	p := New(RateLimit{})
 	article := &models.Article{URL: server.URL, Title: "Test", ThumbnailURL: &thumb}
 
 	ctx := context.Background()
@@ -1396,7 +1396,7 @@ func TestFetchContentForArticle_Success(t *testing.T) {
 	}))
 	defer server.Close()
 
-	p := New()
+	p := New(RateLimit{})
 	article := &models.Article{URL: server.URL, Title: "Test"}
 
 	ctx := context.Background()
@@ -1413,7 +1413,7 @@ func TestFetchContentForArticle_Error(t *testing.T) {
 	}))
 	defer server.Close()
 
-	p := New()
+	p := New(RateLimit{})
 	article := &models.Article{URL: server.URL, Title: "Test"}
 
 	ctx := context.Background()
@@ -1424,25 +1424,177 @@ func TestFetchContentForArticle_Error(t *testing.T) {
 	}
 }
 
-// TestSetHostRateLimit covers the setter: mutating hostRPS/hostBurst should
-// affect subsequent parser/extractor construction.
-func TestSetHostRateLimit(t *testing.T) {
-	origRPS, origBurst := hostRPS, hostBurst
-	defer SetHostRateLimit(origRPS, origBurst)
+// A 200 page whose extracted text is below the readability length threshold
+// yields no content (nil, nil): fetchContentForArticle must leave the article
+// untouched rather than treating it as a transport failure.
+func TestFetchContentForArticle_NoContent(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/html")
+		w.Write([]byte(`<html><body><p>too short to extract</p></body></html>`))
+	}))
+	defer server.Close()
 
-	SetHostRateLimit(7.5, 11)
-	if hostRPS != 7.5 {
-		t.Errorf("hostRPS = %v, want 7.5", hostRPS)
-	}
-	if hostBurst != 11 {
-		t.Errorf("hostBurst = %v, want 11", hostBurst)
+	p := New(RateLimit{})
+	article := &models.Article{URL: server.URL, Title: "Test"}
+
+	ctx := context.Background()
+	p.fetchContentForArticle(ctx, article, maxContentLen)
+
+	if article.Content != nil {
+		t.Errorf("Content = %v, want nil when extraction yields no text", article.Content)
 	}
 }
+
+// TestNew_PerFetchTypeTransport asserts each fetch type (feed, og:image,
+// content) gets its OWN rate-limited transport, so per-host politeness is
+// enforced per type instead of one shared bucket queueing all three behind each
+// other.
+func TestNew_PerFetchTypeTransport(t *testing.T) {
+	p := New(RateLimit{RPS: 1, Burst: 1})
+
+	fp, ok := p.fpClient.Transport.(*httputil.RateLimitingTransport)
+	if !ok {
+		t.Fatalf("fpClient.Transport = %T, want *httputil.RateLimitingTransport", p.fpClient.Transport)
+	}
+	if p.ogExtractor.client.Transport == fp {
+		t.Error("ogExtractor shares the feed client's transport; each fetch type needs its own bucket")
+	}
+	if p.contentExtractor.client.Transport == fp {
+		t.Error("contentExtractor shares the feed client's transport; each fetch type needs its own bucket")
+	}
+	if p.ogExtractor.client.Transport == p.contentExtractor.client.Transport {
+		t.Error("ogExtractor and contentExtractor share a transport; each fetch type needs its own bucket")
+	}
+	for _, tr := range []http.RoundTripper{fp, p.ogExtractor.client.Transport, p.contentExtractor.client.Transport} {
+		if _, ok := tr.(*httputil.RateLimitingTransport); !ok {
+			t.Errorf("transport %T is not a RateLimitingTransport", tr)
+		}
+	}
+}
+
+// TestRateLimit_Defaults covers the zero-value fallbacks in rps()/burst().
+func TestRateLimit_Defaults(t *testing.T) {
+	zero := RateLimit{}
+	if got := zero.rps(); got != DefaultHostRPS {
+		t.Errorf("RateLimit{}.rps() = %v, want %v", got, DefaultHostRPS)
+	}
+	if got := zero.burst(); got != DefaultHostBurst {
+		t.Errorf("RateLimit{}.burst() = %d, want %d", got, DefaultHostBurst)
+	}
+	set := RateLimit{RPS: 7.5, Burst: 11}
+	if got := set.rps(); got != 7.5 {
+		t.Errorf("RateLimit{RPS: 7.5}.rps() = %v, want 7.5", got)
+	}
+	if got := set.burst(); got != 11 {
+		t.Errorf("RateLimit{Burst: 11}.burst() = %d, want 11", got)
+	}
+}
+
+// TestFetchError covers the error's message format and IsTransient's status
+// classification: 5xx/408/429 are retryable; 404/403 and a redirect cap (3xx)
+// are permanent.
+func TestFetchError(t *testing.T) {
+	err := &FetchError{URL: "https://example.com/a", Status: 503}
+	if got := err.Error(); got != "fetch https://example.com/a: status 503" {
+		t.Errorf("Error() = %q, want %q", got, "fetch https://example.com/a: status 503")
+	}
+
+	for _, tt := range []struct {
+		status int
+		want   bool
+	}{
+		{http.StatusInternalServerError, true},
+		{http.StatusServiceUnavailable, true},
+		{http.StatusRequestTimeout, true},
+		{http.StatusTooManyRequests, true},
+		{http.StatusNotFound, false},
+		{http.StatusForbidden, false},
+		{http.StatusFound, false},
+	} {
+		if got := IsTransient(&FetchError{URL: "https://example.com", Status: tt.status}); got != tt.want {
+			t.Errorf("IsTransient(status %d) = %v, want %v", tt.status, got, tt.want)
+		}
+	}
+}
+
+// TestIsTransientClassification pins the allowlist: only known-transient
+// failures retry; unknown, deterministic, and policy failures are permanent.
+func TestIsTransientClassification(t *testing.T) {
+	// A net timeout, the canonical transient transport failure.
+	var netErr net.Error = &timeoutError{}
+	wrapped := fmt.Errorf("get https://example.com: %w", netErr)
+
+	for _, tt := range []struct {
+		name string
+		err  error
+		want bool
+	}{
+		{"nil is not transient", nil, false},
+		{"context.Canceled", context.Canceled, true},
+		{"context.DeadlineExceeded", context.DeadlineExceeded, true},
+		{"wrapped context.Canceled", fmt.Errorf("fetch: %w", context.Canceled), true},
+		{"net timeout", netErr, true},
+		{"wrapped net timeout", wrapped, true},
+		{"connection reset", errors.New("read tcp 10.0.0.1:443: connection reset by peer"), true},
+		{"FetchError 5xx", &FetchError{URL: "https://example.com", Status: 502}, true},
+		{"SSRF blocked", fmt.Errorf("%w: 127.0.0.1", httputil.ErrBlockedByPolicy), false},
+		{"readability limit", errors.New("readability: too many elements to parse"), false},
+		{"TLS failure", errors.New("x509: certificate has expired or is not yet valid"), false},
+		{"DNS failure", errors.New("dial tcp: lookup example.com: no such host"), false},
+		{"connection refused", errors.New("dial tcp: connection refused"), false},
+		{"malformed URL", errors.New("parse \"htp://\": missing protocol scheme"), false},
+		{"unknown error", errors.New("something unexpected"), false},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			if got := IsTransient(tt.err); got != tt.want {
+				t.Errorf("IsTransient(%v) = %v, want %v", tt.err, got, tt.want)
+			}
+		})
+	}
+}
+
+// TestIsTransient_RateLimitWaitRefusal triggers a real limiter refusal through
+// an http.Client: 0.01 rps with burst 1, so after the first request burns the
+// burst the next token is ~100s away, far beyond the 100ms client timeout. The
+// limiter refuses the wait before any request is sent; that refusal must be
+// classified transient instead of charging an article an attempt.
+func TestIsTransient_RateLimitWaitRefusal(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		fmt.Fprint(w, "ok")
+	}))
+	defer server.Close()
+
+	client := httputil.NewRateLimitedClient(100*time.Millisecond, 0.01, 1, 0)
+
+	resp, err := client.Get(server.URL)
+	if err != nil {
+		t.Fatalf("first request: %v", err)
+	}
+	_ = resp.Body.Close()
+
+	_, err = client.Get(server.URL)
+	if err == nil {
+		t.Fatal("expected the second request to be refused by the limiter")
+	}
+	if !errors.Is(err, httputil.ErrRateWait) {
+		t.Fatalf("error %v does not wrap ErrRateWait", err)
+	}
+	if !IsTransient(err) {
+		t.Errorf("IsTransient(%v) = false, want true", err)
+	}
+}
+
+// timeoutError is a minimal net.Error with Timeout() == true.
+type timeoutError struct{}
+
+func (e *timeoutError) Error() string   { return "i/o timeout" }
+func (e *timeoutError) Timeout() bool   { return true }
+func (e *timeoutError) Temporary() bool { return true }
 
 // TestParseFeed_NewRequestError covers the `http.NewRequestWithContext` error
 // branch — a URL with an invalid percent-escape fails URL parsing.
 func TestParseFeed_NewRequestError(t *testing.T) {
-	p := New()
+	p := New(RateLimit{})
 	source := models.Source{
 		ID:       "src-1",
 		FeedURL:  "http://example.com/%ZZ",
@@ -1461,7 +1613,7 @@ func TestParseFeed_TransportError(t *testing.T) {
 	feedURL := server.URL
 	server.Close()
 
-	p := New()
+	p := New(RateLimit{})
 	_, err := p.ParseFeed(context.Background(), models.Source{
 		ID: "src-1", FeedURL: feedURL, Language: "en",
 	})
@@ -1477,7 +1629,7 @@ func TestFetchOGImageForArticle_TransportError(t *testing.T) {
 	unreachable := server.URL
 	server.Close()
 
-	p := New()
+	p := New(RateLimit{})
 	article := &models.Article{URL: unreachable, Title: "Test"}
 	p.fetchOGImageForArticle(context.Background(), article)
 
@@ -1494,7 +1646,7 @@ func TestFetchOGImageForArticle_NotFound(t *testing.T) {
 	}))
 	defer server.Close()
 
-	p := New()
+	p := New(RateLimit{})
 	article := &models.Article{URL: server.URL, Title: "Test"}
 	p.fetchOGImageForArticle(context.Background(), article)
 
@@ -1504,13 +1656,14 @@ func TestFetchOGImageForArticle_NotFound(t *testing.T) {
 }
 
 // TestFetchContentForArticle_TransportError covers the error branch of
-// fetchContentForArticle (distinct from a 500 response, which returns nil,nil).
+// fetchContentForArticle (distinct from a 500 response, which returns a
+// *FetchError).
 func TestFetchContentForArticle_TransportError(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {}))
 	unreachable := server.URL
 	server.Close()
 
-	p := New()
+	p := New(RateLimit{})
 	article := &models.Article{URL: unreachable, Title: "Test"}
 	p.fetchContentForArticle(context.Background(), article, maxContentLen)
 
@@ -1523,7 +1676,7 @@ func TestFetchContentForArticle_TransportError(t *testing.T) {
 // itemToArticle — when the source has embedded category data, the article's
 // denormalized category fields are populated.
 func TestItemToArticle_EmbeddedCategory(t *testing.T) {
-	p := New()
+	p := New(RateLimit{})
 	source := models.Source{
 		ID:         "src-1",
 		Name:       "Test",
@@ -1540,7 +1693,7 @@ func TestItemToArticle_EmbeddedCategory(t *testing.T) {
 		Link:  "https://example.com/1",
 	}
 
-	article := p.itemToArticle(item, source, maxContentLen)
+	article := p.itemToArticle(item, source, maxContentLen, time.Now())
 	if article == nil {
 		t.Fatal("expected article, got nil")
 	}
@@ -1593,7 +1746,7 @@ func TestEnrichWithOGImages_FeedLoopCancelled(t *testing.T) {
 	}))
 	defer server.Close()
 
-	p := New()
+	p := New(RateLimit{})
 	// More articles than workers (maxWorkers=5) so the feed send blocks.
 	articles := make([]*models.Article, 20)
 	for i := range articles {
@@ -1615,7 +1768,7 @@ func TestEnrichWithContent_FeedLoopCancelled(t *testing.T) {
 	}))
 	defer server.Close()
 
-	p := New()
+	p := New(RateLimit{})
 	articles := make([]*models.Article, 20)
 	for i := range articles {
 		articles[i] = &models.Article{URL: server.URL, Title: "A"}
@@ -1797,20 +1950,20 @@ func TestCanonicalizeURL(t *testing.T) {
 }
 
 func TestClampPublishedDate(t *testing.T) {
-	now := time.Now()
-	// Past — clamped to 10y ago
-	got := clampPublishedDate(now.AddDate(-50, 0, 0))
+	now := time.Date(2026, 1, 15, 12, 0, 0, 0, time.UTC)
+	// Past - clamped to 10y ago
+	got := clampPublishedDate(now.AddDate(-50, 0, 0), now)
 	if got.Before(now.AddDate(-10, 0, -1)) {
 		t.Errorf("past clamp did not apply: got %v", got)
 	}
-	// Future — clamped to now+1h
-	got = clampPublishedDate(now.AddDate(100, 0, 0))
+	// Future - clamped to now+1h
+	got = clampPublishedDate(now.AddDate(100, 0, 0), now)
 	if got.After(now.Add(2 * time.Hour)) {
 		t.Errorf("future clamp did not apply: got %v", got)
 	}
-	// In range — unchanged
+	// In range - unchanged
 	target := now.AddDate(0, -1, 0)
-	got = clampPublishedDate(target)
+	got = clampPublishedDate(target, now)
 	if !got.Equal(target) {
 		t.Errorf("in-range value modified: got %v want %v", got, target)
 	}
@@ -2105,7 +2258,7 @@ func TestURLSafetyHelpers(t *testing.T) {
 }
 
 func TestItemToArticle_DropsUnsafeURL(t *testing.T) {
-	p := New()
+	p := New(RateLimit{})
 	source := models.Source{
 		ID:         "src-1",
 		Name:       "Test",
@@ -2113,30 +2266,30 @@ func TestItemToArticle_DropsUnsafeURL(t *testing.T) {
 		Language:   "en",
 	}
 	item := &gofeed.Item{Title: "T", Link: "javascript:alert(1)"}
-	if got := p.itemToArticle(item, source, maxContentLen); got != nil {
+	if got := p.itemToArticle(item, source, maxContentLen, time.Now()); got != nil {
 		t.Error("expected nil for javascript: link")
 	}
 }
 
 func TestItemToArticle_DropsOversizedURL(t *testing.T) {
-	p := New()
+	p := New(RateLimit{})
 	source := models.Source{ID: "src-1", Name: "Test", CategoryID: strPtr("cat-1"), Language: "en"}
 	huge := "https://example.com/" + strings.Repeat("x", maxURLLen+1)
 	item := &gofeed.Item{Title: "T", Link: huge}
-	if got := p.itemToArticle(item, source, maxContentLen); got != nil {
+	if got := p.itemToArticle(item, source, maxContentLen, time.Now()); got != nil {
 		t.Error("expected nil for oversized URL")
 	}
 }
 
 func TestItemToArticle_DropsUnsafeThumbnail(t *testing.T) {
-	p := New()
+	p := New(RateLimit{})
 	source := models.Source{ID: "src-1", Name: "Test", CategoryID: strPtr("cat-1"), Language: "en"}
 	item := &gofeed.Item{
 		Title: "T",
 		Link:  "https://example.com/a",
 		Image: &gofeed.Image{URL: "javascript:alert(1)"},
 	}
-	article := p.itemToArticle(item, source, maxContentLen)
+	article := p.itemToArticle(item, source, maxContentLen, time.Now())
 	if article == nil {
 		t.Fatal("article should not be nil")
 	}
@@ -2223,8 +2376,9 @@ func articleBytes(a *models.Article) int {
 
 // hostileFeedServer serves an RSS feed of n items listed OLDEST first (one
 // hour apart, the newest an hour ago), each optionally carrying contentPerItem
-// as content:encoded. Article pages 404, so enrichment adds nothing and the
-// test measures exactly what the feed itself supplied.
+// as content:encoded. Article pages 404, so enrichment adds nothing (each
+// non-200 fetch yields a *FetchError) and the test measures exactly what the
+// feed itself supplied.
 func hostileFeedServer(t *testing.T, n int, contentPerItem string) *httptest.Server {
 	t.Helper()
 	newest := time.Now().Add(-time.Hour).UTC()
@@ -2257,10 +2411,7 @@ func hostileFeedServer(t *testing.T, n int, contentPerItem string) *httptest.Ser
 // enrichment over many items doesn't sleep on the token bucket.
 func fastParser(t *testing.T) *Parser {
 	t.Helper()
-	origRPS, origBurst := hostRPS, hostBurst
-	SetHostRateLimit(10_000, 10_000)
-	t.Cleanup(func() { SetHostRateLimit(origRPS, origBurst) })
-	return New()
+	return New(RateLimit{RPS: 10_000, Burst: 10_000})
 }
 
 // A hostile feed lists far more items than any real feed (the body cap still
@@ -2397,6 +2548,25 @@ func TestFitByteBudget(t *testing.T) {
 		}
 		if total > 1500 {
 			t.Fatalf("stored %d bytes, want <= 1500", total)
+		}
+	})
+	t.Run("does not mutate the input articles", func(t *testing.T) {
+		big := strings.Repeat("x", 1000)
+		in := []*models.Article{
+			budgetArticle("old", 2*time.Hour, "", big),
+			budgetArticle("new", time.Hour, "", big),
+		}
+		got := fitByteBudget(in, 1500)
+		// Output strips the older article's content.
+		if got[0].Content != nil {
+			t.Error("older article should have content stripped in the output")
+		}
+		// The input slice and its articles must be untouched.
+		if in[0].Content == nil {
+			t.Error("input article content was mutated to nil")
+		}
+		if *in[0].Content != big {
+			t.Errorf("input content = %q, want original %q", *in[0].Content, big)
 		}
 	})
 }

@@ -1,6 +1,7 @@
 package config
 
 import (
+	"errors"
 	"fmt"
 	"os"
 	"strconv"
@@ -71,20 +72,38 @@ func Load() (*Config, error) {
 		return nil, fmt.Errorf("SUPABASE_SERVICE_ROLE_KEY environment variable is required")
 	}
 
+	var errs []error
+	floatVal := func(v float64, err error) float64 {
+		if err != nil {
+			errs = append(errs, err)
+		}
+		return v
+	}
+	intVal := func(v int, err error) int {
+		if err != nil {
+			errs = append(errs, err)
+		}
+		return v
+	}
+
 	cfg := &Config{
 		SupabaseURL:             supabaseURL,
 		SupabaseKey:             supabaseKey,
 		MaxConcurrent:           5,
 		ArticleRetentionDays:    7,
-		HostRateLimitRPS:        envFloat("HOST_RATE_LIMIT_RPS", 2.0),
-		HostRateLimitBurst:      envInt("HOST_RATE_LIMIT_BURST", 5),
-		BackfillMaxAttempts:     envInt("BACKFILL_MAX_ATTEMPTS", 3),
-		BackfillCooldownHours:   envInt("BACKFILL_COOLDOWN_HOURS", 24),
-		CircuitFailureThreshold: envInt("CIRCUIT_FAILURE_THRESHOLD", 5),
-		CircuitBaseBackoffHours: envInt("CIRCUIT_BASE_BACKOFF_HOURS", 1),
-		CircuitMaxBackoffHours:  envInt("CIRCUIT_MAX_BACKOFF_HOURS", 24),
-		ImagePruneDays:          envInt("IMAGE_PRUNE_DAYS", 3),
-		ContentPruneDays:        envInt("CONTENT_PRUNE_DAYS", 2),
+		HostRateLimitRPS:        floatVal(envFloat("HOST_RATE_LIMIT_RPS", 2.0)),
+		HostRateLimitBurst:      intVal(envInt("HOST_RATE_LIMIT_BURST", 5)),
+		BackfillMaxAttempts:     intVal(envInt("BACKFILL_MAX_ATTEMPTS", 3)),
+		BackfillCooldownHours:   intVal(envInt("BACKFILL_COOLDOWN_HOURS", 24)),
+		CircuitFailureThreshold: intVal(envInt("CIRCUIT_FAILURE_THRESHOLD", 5)),
+		CircuitBaseBackoffHours: intVal(envInt("CIRCUIT_BASE_BACKOFF_HOURS", 1)),
+		CircuitMaxBackoffHours:  intVal(envInt("CIRCUIT_MAX_BACKOFF_HOURS", 24)),
+		ImagePruneDays:          intVal(envInt("IMAGE_PRUNE_DAYS", 3)),
+		ContentPruneDays:        intVal(envInt("CONTENT_PRUNE_DAYS", 2)),
+	}
+
+	if len(errs) > 0 {
+		return nil, errors.Join(errs...)
 	}
 
 	if err := validatePruneDays("IMAGE_PRUNE_DAYS", cfg.ImagePruneDays, cfg.ArticleRetentionDays); err != nil {
@@ -112,24 +131,32 @@ func validatePruneDays(name string, value, retentionDays int) error {
 	return nil
 }
 
-// envFloat returns the env var as float64, falling back to def on unset/invalid.
-func envFloat(key string, def float64) float64 {
-	if s := os.Getenv(key); s != "" {
-		if v, err := strconv.ParseFloat(s, 64); err == nil {
-			return v
-		}
+// envFloat returns the env var as float64. Unset → def. Set but invalid is an
+// error, not a silent default: a typo like CIRCUIT_FAILURE_THRESHOLD=abc would
+// otherwise run with a different threshold than the operator asked for.
+func envFloat(key string, def float64) (float64, error) {
+	s := os.Getenv(key)
+	if s == "" {
+		return def, nil
 	}
-	return def
+	v, err := strconv.ParseFloat(s, 64)
+	if err != nil {
+		return 0, fmt.Errorf("%s must be a valid number, got %q: %w", key, s, err)
+	}
+	return v, nil
 }
 
-// envInt returns the env var as int, falling back to def on unset/invalid.
-func envInt(key string, def int) int {
-	if s := os.Getenv(key); s != "" {
-		if v, err := strconv.Atoi(s); err == nil {
-			return v
-		}
+// envInt returns the env var as int. Unset → def. Set but invalid is an error.
+func envInt(key string, def int) (int, error) {
+	s := os.Getenv(key)
+	if s == "" {
+		return def, nil
 	}
-	return def
+	v, err := strconv.Atoi(s)
+	if err != nil {
+		return 0, fmt.Errorf("%s must be a valid integer, got %q: %w", key, s, err)
+	}
+	return v, nil
 }
 
 // isLoopbackHTTP reports whether url is http:// pointing at loopback. Used to

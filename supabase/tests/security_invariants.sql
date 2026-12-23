@@ -123,7 +123,8 @@ DECLARE
         'bump_backfill_attempts',
         'batch_update_source_fetch_state',
         'prune_old_image_urls',
-        'prune_old_content'
+        'prune_old_content',
+        'stamp_backfill_cooldown'
     ];
 BEGIN
     FOREACH fn IN ARRAY expected LOOP
@@ -182,7 +183,8 @@ DECLARE
         'bump_backfill_attempts',
         'batch_update_source_fetch_state',
         'prune_old_image_urls',
-        'prune_old_content'
+        'prune_old_content',
+        'stamp_backfill_cooldown'
     ];
 BEGIN
     FOREACH fn IN ARRAY expected LOOP
@@ -620,13 +622,14 @@ END $$;
 
 
 -- -----------------------------------------------------------------------------
--- INVARIANT 16: bump_backfill_attempts rejects arrays longer than 10000
---               (C-BATCHCAP) with the documented error.
+-- INVARIANT 16: bump_backfill_attempts and stamp_backfill_cooldown reject
+--               arrays longer than 10000 (C-BATCHCAP) with the documented
+--               error.
 -- -----------------------------------------------------------------------------
--- Guards migrations 027/033. Behavioral, not a substring check: a gate that
--- keeps the '10000' literal but breaks the comparison would pass a catalog
--- check. The invariants session is SESSION_USER='postgres', so migration
--- 033's caller gate passes and the array cap is the only thing under test.
+-- Guards migrations 027/033 and 040. Behavioral, not a substring check: a gate
+-- that keeps the '10000' literal but breaks the comparison would pass a
+-- catalog check. The invariants session is SESSION_USER='postgres', so the
+-- caller gate passes and the array cap is the only thing under test.
 DO $$
 BEGIN
     BEGIN
@@ -635,6 +638,23 @@ BEGIN
             'image'
         );
         RAISE EXCEPTION 'INVARIANT 16 FAILED: bump_backfill_attempts accepted 10001 url_hashes; expected the 10000-array cap (C-BATCHCAP regressed)';
+    EXCEPTION WHEN raise_exception THEN
+        -- Only the documented cap error is acceptable; anything else (a
+        -- permission denial, a schema change) must still fail the suite.
+        IF SQLERRM NOT LIKE '%too many url_hashes%' THEN
+            RAISE;
+        END IF;
+    END;
+END $$;
+
+DO $$
+BEGIN
+    BEGIN
+        PERFORM public.stamp_backfill_cooldown(
+            ARRAY(SELECT pg_catalog.md5(i::text) FROM pg_catalog.generate_series(1, 10001) AS i),
+            'image'
+        );
+        RAISE EXCEPTION 'INVARIANT 16 FAILED: stamp_backfill_cooldown accepted 10001 url_hashes; expected the 10000-array cap (C-BATCHCAP regressed)';
     EXCEPTION WHEN raise_exception THEN
         -- Only the documented cap error is acceptable; anything else (a
         -- permission denial, a schema change) must still fail the suite.

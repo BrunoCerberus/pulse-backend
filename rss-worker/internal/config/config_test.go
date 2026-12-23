@@ -2,6 +2,7 @@ package config
 
 import (
 	"os"
+	"strings"
 	"testing"
 )
 
@@ -142,7 +143,7 @@ func TestLoad_HostRateLimitOverride(t *testing.T) {
 	}
 }
 
-func TestLoad_HostRateLimitInvalidFallsBackToDefault(t *testing.T) {
+func TestLoad_HostRateLimitInvalidFailsFast(t *testing.T) {
 	origURL := os.Getenv("SUPABASE_URL")
 	origKey := os.Getenv("SUPABASE_SERVICE_ROLE_KEY")
 	origRPS := os.Getenv("HOST_RATE_LIMIT_RPS")
@@ -160,15 +161,14 @@ func TestLoad_HostRateLimitInvalidFallsBackToDefault(t *testing.T) {
 	os.Setenv("HOST_RATE_LIMIT_BURST", "also-bad")
 
 	cfg, err := Load()
-	if err != nil {
-		t.Fatalf("Load() error = %v", err)
+	if err == nil {
+		t.Fatalf("Load() error = nil, want fail-fast on invalid env values (got cfg %+v)", cfg)
 	}
-
-	if cfg.HostRateLimitRPS != 2.0 {
-		t.Errorf("HostRateLimitRPS = %v, want 2.0 (default)", cfg.HostRateLimitRPS)
+	if !strings.Contains(err.Error(), "HOST_RATE_LIMIT_RPS") {
+		t.Errorf("error should name HOST_RATE_LIMIT_RPS: %v", err)
 	}
-	if cfg.HostRateLimitBurst != 5 {
-		t.Errorf("HostRateLimitBurst = %d, want 5 (default)", cfg.HostRateLimitBurst)
+	if !strings.Contains(err.Error(), "HOST_RATE_LIMIT_BURST") {
+		t.Errorf("error should name HOST_RATE_LIMIT_BURST: %v", err)
 	}
 }
 
@@ -381,7 +381,7 @@ func TestLoad_PruneDaysOverride(t *testing.T) {
 	}
 }
 
-func TestLoad_PruneDaysInvalidStringFallsBack(t *testing.T) {
+func TestLoad_PruneDaysInvalidStringFailsFast(t *testing.T) {
 	origURL := os.Getenv("SUPABASE_URL")
 	origKey := os.Getenv("SUPABASE_SERVICE_ROLE_KEY")
 	origImg := os.Getenv("IMAGE_PRUNE_DAYS")
@@ -399,14 +399,11 @@ func TestLoad_PruneDaysInvalidStringFallsBack(t *testing.T) {
 	os.Setenv("CONTENT_PRUNE_DAYS", "also-bad")
 
 	cfg, err := Load()
-	if err != nil {
-		t.Fatalf("Load() error = %v", err)
+	if err == nil {
+		t.Fatalf("Load() error = nil, want fail-fast on invalid env values (got cfg %+v)", cfg)
 	}
-	if cfg.ImagePruneDays != 3 {
-		t.Errorf("ImagePruneDays = %d, want 3 (default)", cfg.ImagePruneDays)
-	}
-	if cfg.ContentPruneDays != 2 {
-		t.Errorf("ContentPruneDays = %d, want 2 (default)", cfg.ContentPruneDays)
+	if !strings.Contains(err.Error(), "IMAGE_PRUNE_DAYS") || !strings.Contains(err.Error(), "CONTENT_PRUNE_DAYS") {
+		t.Errorf("error should name both invalid vars: %v", err)
 	}
 }
 

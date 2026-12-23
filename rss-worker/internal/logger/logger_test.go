@@ -329,4 +329,7 @@ func TestFatalf_ExitsWithStatus1(t *testing.T) {
 	if !strings.Contains(stderr.String(), "level=ERROR") {
 		t.Errorf("stderr missing level=ERROR; got %q", stderr.String())
 	}
+	if !strings.Contains(stderr.String(), "fatal=true") {
+		t.Errorf("stderr missing fatal=true marker; got %q", stderr.String())
+	}
 }

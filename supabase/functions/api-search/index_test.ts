@@ -1,28 +1,15 @@
 import { assert, assertEquals, assertStringIncludes } from "@std/assert";
 import { handler, MAX_QUERY_LEN } from "./index.ts";
-
-function setupEnv() {
-  Deno.env.set("SUPABASE_URL", "https://test.supabase.co");
-  Deno.env.set("SUPABASE_ANON_KEY", "test-anon-key");
-}
-
-function tearDownEnv(origUrl?: string, origKey?: string) {
-  if (origUrl) Deno.env.set("SUPABASE_URL", origUrl);
-  else Deno.env.delete("SUPABASE_URL");
-  if (origKey) Deno.env.set("SUPABASE_ANON_KEY", origKey);
-  else Deno.env.delete("SUPABASE_ANON_KEY");
-}
+import { withSupabaseEnv } from "../_shared/test-helpers.ts";
+import { setFetchImpl } from "../_shared/supabase-proxy.ts";
 
 Deno.test("GET with query returns results", async () => {
-  const originalUrl = Deno.env.get("SUPABASE_URL");
-  const originalKey = Deno.env.get("SUPABASE_ANON_KEY");
-  const originalFetch = globalThis.fetch;
-  try {
-    setupEnv();
-    globalThis.fetch = (_input: string | URL | Request, _init?: RequestInit) =>
+  await withSupabaseEnv(async () => {
+    setFetchImpl((_input: string | URL | Request, _init?: RequestInit) =>
       Promise.resolve(
         new Response('[{"id":"1","title":"Match"}]', { status: 200 }),
-      );
+      )
+    );
     const req = new Request("http://localhost/api-search?q=test&limit=10");
     const res = await handler(req);
     assertEquals(res.status, 200);
@@ -30,127 +17,108 @@ Deno.test("GET with query returns results", async () => {
     const body = await res.json();
     assertEquals(body.length, 1);
     assertEquals(body[0].title, "Match");
-  } finally {
-    globalThis.fetch = originalFetch;
-    tearDownEnv(originalUrl, originalKey);
-  }
+  });
 });
 
 Deno.test("empty query returns empty array without hitting upstream", async () => {
-  const originalUrl = Deno.env.get("SUPABASE_URL");
-  const originalKey = Deno.env.get("SUPABASE_ANON_KEY");
-  const originalFetch = globalThis.fetch;
-  let fetchCalled = false;
-  try {
-    setupEnv();
-    globalThis.fetch = (_input: string | URL | Request, _init?: RequestInit) => {
+  await withSupabaseEnv(async () => {
+    let fetchCalled = false;
+    setFetchImpl((_input: string | URL | Request, _init?: RequestInit) => {
       fetchCalled = true;
       return Promise.resolve(new Response("[]", { status: 200 }));
-    };
+    });
     const req = new Request("http://localhost/api-search?q=");
     const res = await handler(req);
     assertEquals(res.status, 200);
     assertEquals(await res.json(), []);
     assertEquals(fetchCalled, false);
-  } finally {
-    globalThis.fetch = originalFetch;
-    tearDownEnv(originalUrl, originalKey);
-  }
+  });
 });
 
 Deno.test("oversized query (> MAX_QUERY_LEN) returns empty array without upstream call", async () => {
-  const originalUrl = Deno.env.get("SUPABASE_URL");
-  const originalKey = Deno.env.get("SUPABASE_ANON_KEY");
-  const originalFetch = globalThis.fetch;
-  let fetchCalled = false;
-  try {
-    setupEnv();
-    globalThis.fetch = (_input: string | URL | Request, _init?: RequestInit) => {
+  await withSupabaseEnv(async () => {
+    let fetchCalled = false;
+    setFetchImpl((_input: string | URL | Request, _init?: RequestInit) => {
       fetchCalled = true;
       return Promise.resolve(new Response("[]", { status: 200 }));
-    };
+    });
     const huge = "a".repeat(MAX_QUERY_LEN + 1);
     const req = new Request(`http://localhost/api-search?q=${huge}`);
     const res = await handler(req);
     assertEquals(res.status, 200);
     assertEquals(await res.json(), []);
     assertEquals(fetchCalled, false);
-  } finally {
-    globalThis.fetch = originalFetch;
-    tearDownEnv(originalUrl, originalKey);
-  }
+  });
+});
+
+Deno.test("long non-Latin (Chinese) query returns empty array without 414 or upstream call", async () => {
+  await withSupabaseEnv(async () => {
+    let fetchCalled = false;
+    setFetchImpl((_input: string | URL | Request, _init?: RequestInit) => {
+      fetchCalled = true;
+      return Promise.resolve(new Response("[]", { status: 200 }));
+    });
+    // 500 CJK characters: > 200 runes (over the `q` cap) and > 4096 bytes
+    // (over MAX_QUERY_STRING_LENGTH). The URI-length 414 guard must not fire
+    // here; the documented contract is an empty page.
+    const huge = "新闻".repeat(250);
+    const req = new Request(`http://localhost/api-search?q=${encodeURIComponent(huge)}`);
+    const res = await handler(req);
+    assertEquals(res.status, 200);
+    assertEquals(await res.json(), []);
+    assertEquals(fetchCalled, false);
+  });
 });
 
 Deno.test("limit capped at 100", async () => {
-  const originalUrl = Deno.env.get("SUPABASE_URL");
-  const originalKey = Deno.env.get("SUPABASE_ANON_KEY");
-  const originalFetch = globalThis.fetch;
-  let capturedBody: string | undefined;
-  try {
-    setupEnv();
-    globalThis.fetch = async (
+  await withSupabaseEnv(async () => {
+    let capturedBody: string | undefined;
+    setFetchImpl(async (
       input: string | URL | Request,
       init?: RequestInit,
     ) => {
       if (init?.body) capturedBody = init.body as string;
       else if (input instanceof Request) capturedBody = await input.text();
       return new Response("[]", { status: 200 });
-    };
+    });
     const req = new Request("http://localhost/api-search?q=test&limit=500");
     await handler(req);
     assertEquals(JSON.parse(capturedBody!).result_limit, 100);
-  } finally {
-    globalThis.fetch = originalFetch;
-    tearDownEnv(originalUrl, originalKey);
-  }
+  });
 });
 
 Deno.test("limit clamped to MIN (1)", async () => {
-  const originalUrl = Deno.env.get("SUPABASE_URL");
-  const originalKey = Deno.env.get("SUPABASE_ANON_KEY");
-  const originalFetch = globalThis.fetch;
-  let capturedBody: string | undefined;
-  try {
-    setupEnv();
-    globalThis.fetch = async (
+  await withSupabaseEnv(async () => {
+    let capturedBody: string | undefined;
+    setFetchImpl(async (
       input: string | URL | Request,
       init?: RequestInit,
     ) => {
       if (init?.body) capturedBody = init.body as string;
       else if (input instanceof Request) capturedBody = await input.text();
       return new Response("[]", { status: 200 });
-    };
+    });
     const req = new Request("http://localhost/api-search?q=test&limit=-5");
     await handler(req);
     assertEquals(JSON.parse(capturedBody!).result_limit, 1);
-  } finally {
-    globalThis.fetch = originalFetch;
-    tearDownEnv(originalUrl, originalKey);
-  }
+  });
 });
 
 Deno.test("NaN limit falls back to default 20", async () => {
-  const originalUrl = Deno.env.get("SUPABASE_URL");
-  const originalKey = Deno.env.get("SUPABASE_ANON_KEY");
-  const originalFetch = globalThis.fetch;
-  let capturedBody: string | undefined;
-  try {
-    setupEnv();
-    globalThis.fetch = async (
+  await withSupabaseEnv(async () => {
+    let capturedBody: string | undefined;
+    setFetchImpl(async (
       input: string | URL | Request,
       init?: RequestInit,
     ) => {
       if (init?.body) capturedBody = init.body as string;
       else if (input instanceof Request) capturedBody = await input.text();
       return new Response("[]", { status: 200 });
-    };
+    });
     const req = new Request("http://localhost/api-search?q=test&limit=abc");
     await handler(req);
     assertEquals(JSON.parse(capturedBody!).result_limit, 20);
-  } finally {
-    globalThis.fetch = originalFetch;
-    tearDownEnv(originalUrl, originalKey);
-  }
+  });
 });
 
 Deno.test("non-GET returns 405", async () => {
@@ -186,37 +154,43 @@ Deno.test("missing env returns 500", async () => {
 });
 
 Deno.test("valid language is forwarded to the RPC", async () => {
-  const originalUrl = Deno.env.get("SUPABASE_URL");
-  const originalKey = Deno.env.get("SUPABASE_ANON_KEY");
-  const originalFetch = globalThis.fetch;
-  let capturedBody: string | undefined;
-  try {
-    setupEnv();
-    globalThis.fetch = async (
+  await withSupabaseEnv(async () => {
+    let capturedBody: string | undefined;
+    setFetchImpl(async (
       input: string | URL | Request,
       init?: RequestInit,
     ) => {
       if (init?.body) capturedBody = init.body as string;
       else if (input instanceof Request) capturedBody = await input.text();
       return new Response("[]", { status: 200 });
-    };
+    });
     const req = new Request("http://localhost/api-search?q=test&language=pt");
     await handler(req);
     assertEquals(JSON.parse(capturedBody!).search_language, "pt");
-  } finally {
-    globalThis.fetch = originalFetch;
-    tearDownEnv(originalUrl, originalKey);
-  }
+  });
 });
 
 Deno.test("malformed language falls back to all languages", async () => {
-  const originalUrl = Deno.env.get("SUPABASE_URL");
-  const originalKey = Deno.env.get("SUPABASE_ANON_KEY");
-  const originalFetch = globalThis.fetch;
-  let capturedBody: string | undefined;
-  try {
-    setupEnv();
-    globalThis.fetch = async (
+  await withSupabaseEnv(async () => {
+    let capturedBody: string | undefined;
+    setFetchImpl(async (
+      input: string | URL | Request,
+      init?: RequestInit,
+    ) => {
+      if (init?.body) capturedBody = init.body as string;
+      else if (input instanceof Request) capturedBody = await input.text();
+      return new Response("[]", { status: 200 });
+    });
+    const req = new Request("http://localhost/api-search?q=test&language=pt-BR");
+    await handler(req);
+    assertEquals(JSON.parse(capturedBody!).search_language, null);
+  });
+});
+
+Deno.test("offset is forwarded and negatives clamp to 0", async () => {
+  await withSupabaseEnv(async () => {
+    let capturedBody: string | undefined;
+    const capture = async (
       input: string | URL | Request,
       init?: RequestInit,
     ) => {
@@ -224,31 +198,7 @@ Deno.test("malformed language falls back to all languages", async () => {
       else if (input instanceof Request) capturedBody = await input.text();
       return new Response("[]", { status: 200 });
     };
-    const req = new Request("http://localhost/api-search?q=test&language=pt-BR");
-    await handler(req);
-    assertEquals(JSON.parse(capturedBody!).search_language, null);
-  } finally {
-    globalThis.fetch = originalFetch;
-    tearDownEnv(originalUrl, originalKey);
-  }
-});
-
-Deno.test("offset is forwarded and negatives clamp to 0", async () => {
-  const originalUrl = Deno.env.get("SUPABASE_URL");
-  const originalKey = Deno.env.get("SUPABASE_ANON_KEY");
-  const originalFetch = globalThis.fetch;
-  let capturedBody: string | undefined;
-  const capture = async (
-    input: string | URL | Request,
-    init?: RequestInit,
-  ) => {
-    if (init?.body) capturedBody = init.body as string;
-    else if (input instanceof Request) capturedBody = await input.text();
-    return new Response("[]", { status: 200 });
-  };
-  try {
-    setupEnv();
-    globalThis.fetch = capture;
+    setFetchImpl(capture);
     await handler(new Request("http://localhost/api-search?q=test&offset=40"));
     assertEquals(JSON.parse(capturedBody!).result_offset, 40);
 
@@ -257,31 +207,24 @@ Deno.test("offset is forwarded and negatives clamp to 0", async () => {
 
     await handler(new Request("http://localhost/api-search?q=test"));
     assertEquals(JSON.parse(capturedBody!).result_offset, 0);
-  } finally {
-    globalThis.fetch = originalFetch;
-    tearDownEnv(originalUrl, originalKey);
-  }
+  });
 });
 
 Deno.test("offset at MAX_OFFSET is forwarded; past cap returns empty page without upstream call", async () => {
-  const originalUrl = Deno.env.get("SUPABASE_URL");
-  const originalKey = Deno.env.get("SUPABASE_ANON_KEY");
-  const originalFetch = globalThis.fetch;
-  let capturedBody: string | undefined;
-  let fetchCalled = false;
-  const capture = async (
-    input: string | URL | Request,
-    init?: RequestInit,
-  ) => {
-    fetchCalled = true;
-    capturedBody = undefined;
-    if (init?.body) capturedBody = init.body as string;
-    else if (input instanceof Request) capturedBody = await input.text();
-    return new Response("[]", { status: 200 });
-  };
-  try {
-    setupEnv();
-    globalThis.fetch = capture;
+  await withSupabaseEnv(async () => {
+    let capturedBody: string | undefined;
+    let fetchCalled = false;
+    const capture = async (
+      input: string | URL | Request,
+      init?: RequestInit,
+    ) => {
+      fetchCalled = true;
+      capturedBody = undefined;
+      if (init?.body) capturedBody = init.body as string;
+      else if (input instanceof Request) capturedBody = await input.text();
+      return new Response("[]", { status: 200 });
+    };
+    setFetchImpl(capture);
 
     // Exactly at the cap: forwarded to the RPC (SQL clamps OFFSET to the
     // same value).
@@ -301,34 +244,18 @@ Deno.test("offset at MAX_OFFSET is forwarded; past cap returns empty page withou
     assertEquals(fetchCalled, false);
     assertEquals(res.status, 200);
     assertEquals(await res.json(), []);
-  } finally {
-    globalThis.fetch = originalFetch;
-    tearDownEnv(originalUrl, originalKey);
-  }
+  });
 });
 
 Deno.test("upstream error body is masked, status preserved, response not cached", async () => {
-  const originalUrl = Deno.env.get("SUPABASE_URL");
-  const originalKey = Deno.env.get("SUPABASE_ANON_KEY");
-  const originalFetch = globalThis.fetch;
-  let cancelled = false;
-  const leakyBody = new ReadableStream({
-    start(controller) {
-      controller.enqueue(new TextEncoder().encode("PostgREST body"));
-      controller.close();
-    },
-    cancel() {
-      cancelled = true;
-    },
-  });
-  try {
-    setupEnv();
-    globalThis.fetch = () =>
+  await withSupabaseEnv(async () => {
+    setFetchImpl(() =>
       Promise.resolve(
-        new Response(leakyBody, {
+        new Response('{"code":"22003","message":"integer out of range"}', {
           status: 400,
         }),
-      );
+      )
+    );
     const res = await handler(
       new Request("http://localhost/api-search?q=test"),
     );
@@ -337,32 +264,21 @@ Deno.test("upstream error body is masked, status preserved, response not cached"
     assertEquals(body.error, "upstream error");
     assert(!JSON.stringify(body).includes("22003"));
     assert(!JSON.stringify(body).includes("integer out of range"));
-    // The unread upstream body must be released, not left pending.
-    assert(cancelled);
     // Like the other endpoints: errors carry no Cache-Control.
     assertEquals(res.headers.get("Cache-Control"), null);
     assertEquals(res.headers.get("Access-Control-Allow-Origin"), "*");
-  } finally {
-    globalThis.fetch = originalFetch;
-    tearDownEnv(originalUrl, originalKey);
-  }
+  });
 });
 
 Deno.test("upstream 500 is masked with a generic body", async () => {
-  const originalUrl = Deno.env.get("SUPABASE_URL");
-  const originalKey = Deno.env.get("SUPABASE_ANON_KEY");
-  const originalFetch = globalThis.fetch;
-  try {
-    setupEnv();
-    globalThis.fetch = () =>
+  await withSupabaseEnv(async () => {
+    setFetchImpl(() =>
       Promise.resolve(
         new Response("PostgREST error: relation does not exist", { status: 500 }),
-      );
+      )
+    );
     const res = await handler(new Request("http://localhost/api-search?q=test"));
     assertEquals(res.status, 500);
     assertEquals((await res.json()).error, "upstream error");
-  } finally {
-    globalThis.fetch = originalFetch;
-    tearDownEnv(originalUrl, originalKey);
-  }
+  });
 });

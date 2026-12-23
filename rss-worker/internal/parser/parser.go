@@ -43,8 +43,8 @@ type Parser struct {
 	contentExtractor *ContentExtractor // Extracts article text via readability
 }
 
-// DefaultHostRPS and DefaultHostBurst are the initial per-host rate limits.
-// Override via SetHostRateLimit before constructing parsers/extractors.
+// DefaultHostRPS and DefaultHostBurst are the per-host rate limits used when
+// a RateLimit leaves a field at zero.
 const (
 	DefaultHostRPS   = 2.0
 	DefaultHostBurst = 5
@@ -81,21 +81,43 @@ const (
 	maxURLLen     = 2048
 )
 
-// Package-level rate limits used by all parser/extractor HTTP clients built
-// after init. Callers should SetHostRateLimit once at startup (before any
-// goroutine spawns) to apply env-driven config. Plain vars are safe because
-// the write happens-before any concurrent reads.
-var (
-	hostRPS   = float64(DefaultHostRPS)
-	hostBurst = DefaultHostBurst
-)
+// RateLimit holds the per-host throttling applied to every HTTP client a
+// Parser builds. Zero values fall back to DefaultHostRPS / DefaultHostBurst,
+// so callers that do not care about politeness can pass RateLimit{}.
+type RateLimit struct {
+	RPS   float64
+	Burst int
+}
 
-// SetHostRateLimit overrides the per-host RPS and burst used by subsequent
-// parser.New, NewOGImageExtractor, and NewContentExtractor calls.
-// Must be called before any concurrent use of the package.
-func SetHostRateLimit(rps float64, burst int) {
-	hostRPS = rps
-	hostBurst = burst
+func (r RateLimit) rps() float64 {
+	if r.RPS <= 0 {
+		return DefaultHostRPS
+	}
+	return r.RPS
+}
+
+func (r RateLimit) burst() int {
+	if r.Burst <= 0 {
+		return DefaultHostBurst
+	}
+	return r.Burst
+}
+
+// newRateLimitTransport builds a rate-limited transport with the SSRF-safe
+// dialer inside. One transport is created per fetch type (feed, og:image,
+// content) so each type keeps its own per-host budget: sharing a single bucket
+// across the three would let a slow og:image queue delay feed and content
+// requests on the same host, and the 10s og:image client timeout would expire
+// waiting for a token.
+func newRateLimitTransport(rl RateLimit) *httputil.RateLimitingTransport {
+	return httputil.NewRateLimitingTransport(nil, rl.rps(), rl.burst())
+}
+
+// newClient builds an HTTP client on a shared transport through the approved
+// httputil factory, keeping the per-client timeout and the SSRF redirect cap.
+// Sharing one transport across clients enforces per-host politeness once.
+func newClient(timeout time.Duration, maxRedirects int, t *httputil.RateLimitingTransport) *http.Client {
+	return httputil.NewClientWithTransport(timeout, t, maxRedirects)
 }
 
 // EffectiveContentCap returns the effective per-article content cap (in runes)
@@ -128,13 +150,16 @@ func SanitizeContent(s string, maxRunes int) string {
 	return sanitizeText(s, maxRunes)
 }
 
-// New creates a new Parser. Uses the current package rate-limit settings;
-// call SetHostRateLimit first to override defaults.
-func New() *Parser {
+// New creates a new Parser. Each fetch type (feed, og:image, content) gets its
+// own rate-limited transport, so per-host politeness is enforced per type: a
+// slow queue for one type never delays the others, and the bounded og:image
+// client timeout is not consumed waiting for a token. The three budgets together
+// still cap the total request rate against any single publisher.
+func New(rl RateLimit) *Parser {
 	return &Parser{
-		fpClient:         httputil.NewRateLimitedClient(30*time.Second, hostRPS, hostBurst, 5),
-		ogExtractor:      NewOGImageExtractor(),
-		contentExtractor: NewContentExtractor(),
+		fpClient:         newClient(30*time.Second, 5, newRateLimitTransport(rl)),
+		ogExtractor:      &OGImageExtractor{client: newClient(10*time.Second, 3, newRateLimitTransport(rl))},
+		contentExtractor: &ContentExtractor{client: newClient(15*time.Second, 3, newRateLimitTransport(rl))},
 	}
 }
 
@@ -228,12 +253,14 @@ func (p *Parser) ParseFeed(ctx context.Context, source models.Source) (*ParseRes
 
 	// Cap is invariant per ParseFeed call — computed once and threaded into
 	// both the per-item path (itemToArticle) and the enrichment workers.
+	// `now` is likewise fixed per call so every item shares one instant.
 	contentCap := EffectiveContentCap(source.MaxContentLength)
+	now := time.Now()
 
 	articles := make([]*models.Article, 0, len(feed.Items))
 
 	for _, item := range feed.Items {
-		article := p.itemToArticle(item, source, contentCap)
+		article := p.itemToArticle(item, source, contentCap, now)
 		if article != nil {
 			articles = append(articles, article)
 		}
@@ -306,12 +333,19 @@ func fitByteBudget(articles []*models.Article, budget int) []*models.Article {
 		return articles
 	}
 	keep := make([]bool, len(articles))
+	// Work on a copy so the input articles are never mutated: a stripped
+	// article is a distinct value, and callers that retain the original
+	// slice (tests, future reuse) must not see content silently deleted.
+	stored := make([]*models.Article, len(articles))
+	copy(stored, articles)
 	for _, i := range newestFirst(articles) {
-		a := articles[i]
+		a := stored[i]
 		size := storedBytes(a)
 		if size > budget && a.Content != nil {
+			clone := *a
+			clone.Content = nil
 			size -= len(*a.Content)
-			a.Content = nil
+			stored[i] = &clone
 		}
 		if size > budget {
 			continue
@@ -319,7 +353,7 @@ func fitByteBudget(articles []*models.Article, budget int) []*models.Article {
 		budget -= size
 		keep[i] = true
 	}
-	return keepMarked(articles, keep)
+	return keepMarked(stored, keep)
 }
 
 // storedBytes is the publisher-controlled text an article adds to its row.
@@ -363,20 +397,24 @@ type enrichStats struct {
 	Failed  int
 }
 
-// enrichWithOGImages fetches og:image for each article in parallel.
-// Uses a worker pool to avoid overwhelming servers.
-func (p *Parser) enrichWithOGImages(ctx context.Context, articles []*models.Article) {
-	logger.Infof("[OG] Starting og:image enrichment for %d articles", len(articles))
+// enrichmentPoolOptions configures runEnrichmentPool.
+type enrichmentPoolOptions struct {
+	// maxWorkers is the maximum number of concurrent workers.
+	maxWorkers int
+	// snapshot captures an article's target field before process runs.
+	snapshot func(*models.Article) *string
+	// process fetches and assigns the enrichment for one article.
+	process func(context.Context, *models.Article)
+}
 
-	if len(articles) == 0 {
-		logger.Debugf("[OG] No articles to process")
-		return
-	}
+// runEnrichmentPool fans articles across up to maxWorkers goroutines and
+// counts how many had their target field changed by process. Articles left
+// unprocessed when ctx is cancelled count as neither success nor failure.
+// Callers must skip empty slices: both enrichment passes do so before calling.
+func runEnrichmentPool(ctx context.Context, articles []*models.Article, opts enrichmentPoolOptions) enrichStats {
+	numWorkers := min(opts.maxWorkers, len(articles))
 
-	const maxWorkers = 5
-	numWorkers := min(maxWorkers, len(articles))
-
-	work := make(chan *models.Article, maxWorkers*2)
+	work := make(chan *models.Article, opts.maxWorkers*2)
 	var wg sync.WaitGroup
 	var success, failed atomic.Int32
 
@@ -389,9 +427,9 @@ func (p *Parser) enrichWithOGImages(ctx context.Context, articles []*models.Arti
 				case <-ctx.Done():
 					return
 				default:
-					before := article.ImageURL
-					p.fetchOGImageForArticle(ctx, article)
-					if article.ImageURL != before {
+					before := opts.snapshot(article)
+					opts.process(ctx, article)
+					if opts.snapshot(article) != before {
 						success.Add(1)
 					} else {
 						failed.Add(1)
@@ -410,7 +448,24 @@ func (p *Parser) enrichWithOGImages(ctx context.Context, articles []*models.Arti
 	close(work)
 
 	wg.Wait()
-	stats := enrichStats{Success: int(success.Load()), Failed: int(failed.Load())}
+	return enrichStats{Success: int(success.Load()), Failed: int(failed.Load())}
+}
+
+// enrichWithOGImages fetches og:image for each article in parallel.
+// Uses a worker pool to avoid overwhelming servers.
+func (p *Parser) enrichWithOGImages(ctx context.Context, articles []*models.Article) {
+	logger.Infof("[OG] Starting og:image enrichment for %d articles", len(articles))
+
+	if len(articles) == 0 {
+		logger.Debugf("[OG] No articles to process")
+		return
+	}
+
+	stats := runEnrichmentPool(ctx, articles, enrichmentPoolOptions{
+		maxWorkers: 5,
+		snapshot:   func(article *models.Article) *string { return article.ImageURL },
+		process:    p.fetchOGImageForArticle,
+	})
 	logger.Infof("[OG] Completed og:image enrichment: success=%d, failed=%d", stats.Success, stats.Failed)
 }
 
@@ -453,44 +508,11 @@ func (p *Parser) enrichWithContent(ctx context.Context, articles []*models.Artic
 
 	logger.Infof("[CONTENT] Starting content extraction for %d articles", len(needsContent))
 
-	const maxWorkers = 3 // Lower than og:image since content extraction is heavier
-	numWorkers := min(maxWorkers, len(needsContent))
-
-	work := make(chan *models.Article, maxWorkers*2)
-	var wg sync.WaitGroup
-	var success, failed atomic.Int32
-
-	for range numWorkers {
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
-			for article := range work {
-				select {
-				case <-ctx.Done():
-					return
-				default:
-					before := article.Content
-					p.fetchContentForArticle(ctx, article, contentCap)
-					if article.Content != before {
-						success.Add(1)
-					} else {
-						failed.Add(1)
-					}
-				}
-			}
-		}()
-	}
-
-	for _, article := range needsContent {
-		select {
-		case work <- article:
-		case <-ctx.Done():
-		}
-	}
-	close(work)
-
-	wg.Wait()
-	stats := enrichStats{Success: int(success.Load()), Failed: int(failed.Load())}
+	stats := runEnrichmentPool(ctx, needsContent, enrichmentPoolOptions{
+		maxWorkers: 3, // Lower than og:image since content extraction is heavier
+		snapshot:   func(article *models.Article) *string { return article.Content },
+		process:    func(ctx context.Context, article *models.Article) { p.fetchContentForArticle(ctx, article, contentCap) },
+	})
 	logger.Infof("[CONTENT] Completed content extraction: success=%d, failed=%d", stats.Success, stats.Failed)
 }
 
@@ -516,8 +538,9 @@ func (p *Parser) fetchContentForArticle(ctx context.Context, article *models.Art
 // itemToArticle converts a gofeed.Item to our Article model.
 // Returns nil if the item is missing a required field or has an unsafe URL.
 // contentCap is the per-source-aware content rune ceiling, hoisted out of
-// the per-item loop in ParseFeed since it's invariant across items.
-func (p *Parser) itemToArticle(item *gofeed.Item, source models.Source, contentCap int) *models.Article {
+// the per-item loop in ParseFeed since it's invariant across items. `now`
+// is the same fixed instant used for every item in one ParseFeed call.
+func (p *Parser) itemToArticle(item *gofeed.Item, source models.Source, contentCap int, now time.Time) *models.Article {
 	if item.Title == "" {
 		return nil
 	}
@@ -536,7 +559,7 @@ func (p *Parser) itemToArticle(item *gofeed.Item, source models.Source, contentC
 		source.ID,
 		source.CategoryID,
 		source.Language,
-		clampPublishedDate(parsePublishedDate(item)),
+		clampPublishedDate(parsePublishedDate(item, now), now),
 	)
 
 	// Set denormalized source/category fields
@@ -851,22 +874,22 @@ func canonicalizeRawQuery(raw string) string {
 }
 
 // parsePublishedDate extracts the publication date from a feed item,
-// falling back to UpdatedParsed then time.Now().
-func parsePublishedDate(item *gofeed.Item) time.Time {
+// falling back to UpdatedParsed then `now`. `now` is injected so boundary
+// behavior (clamp, fallback) is deterministic and testable.
+func parsePublishedDate(item *gofeed.Item, now time.Time) time.Time {
 	if item.PublishedParsed != nil {
 		return *item.PublishedParsed
 	}
 	if item.UpdatedParsed != nil {
 		return *item.UpdatedParsed
 	}
-	return time.Now()
+	return now
 }
 
 // clampPublishedDate bounds the published_at to [10y ago, now+1h]. A
 // far-future timestamp from a malicious feed would otherwise pin the article
 // at the top of the feed forever; a far-past timestamp would skip cleanup.
-func clampPublishedDate(t time.Time) time.Time {
-	now := time.Now()
+func clampPublishedDate(t time.Time, now time.Time) time.Time {
 	earliest := now.AddDate(-10, 0, 0)
 	latest := now.Add(1 * time.Hour)
 	if t.Before(earliest) {

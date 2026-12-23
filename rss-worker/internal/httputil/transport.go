@@ -59,6 +59,11 @@ var SharedTransport = &http.Transport{
 // ErrBlockedByPolicy is returned when an SSRF check refuses to connect.
 var ErrBlockedByPolicy = errors.New("blocked by SSRF policy")
 
+// ErrRateWait is returned (wrapped) when the per-host rate limiter cannot
+// grant a token before the request deadline. The request was never sent, so
+// callers classify it as transient instead of a permanent failure.
+var ErrRateWait = errors.New("rate limit wait refused")
+
 // lookupIP is the IP lookup function used by SafeTransport. Tests can override
 // it to simulate hostile DNS responses.
 var lookupIP = func(ctx context.Context, host string) ([]net.IP, error) {
@@ -238,6 +243,18 @@ func NewClientWithRedirectLimit(timeout time.Duration, maxRedirects int) *http.C
 	}
 }
 
+// NewClientWithTransport creates an http.Client on a caller-supplied transport
+// with a per-client timeout and the SSRF redirect cap. Use it to share one
+// transport (e.g. a RateLimitingTransport) across several clients so a single
+// per-host budget covers all of them, instead of constructing clients by hand.
+func NewClientWithTransport(timeout time.Duration, transport http.RoundTripper, maxRedirects int) *http.Client {
+	return &http.Client{
+		Timeout:       timeout,
+		Transport:     transport,
+		CheckRedirect: RedirectLimit(maxRedirects),
+	}
+}
+
 // RateLimitingTransport wraps an underlying RoundTripper with a per-host token
 // bucket rate limiter. Requests to the same URL.Host share one limiter;
 // different hosts proceed independently.
@@ -281,12 +298,33 @@ func (t *RateLimitingTransport) limiterFor(host string) *rate.Limiter {
 }
 
 // RoundTrip waits for a token against req.URL.Host before delegating to base.
-// Wait honors req.Context() so cancellation short-circuits the wait.
+// Wait honors req.Context() so cancellation short-circuits the wait. A wait the
+// deadline cannot satisfy is returned wrapped in ErrRateWait (with the original
+// limiter error kept for context-error detection), so the request is never sent
+// and callers can classify it as transient.
 func (t *RateLimitingTransport) RoundTrip(req *http.Request) (*http.Response, error) {
 	if err := t.limiterFor(req.URL.Host).Wait(req.Context()); err != nil {
-		return nil, err
+		return nil, fmt.Errorf("%w: %w", ErrRateWait, err)
 	}
 	return t.base.RoundTrip(req)
+}
+
+// RedirectLimit returns a CheckRedirect func that stops after maxRedirects
+// redirects and validates every hop against SSRF. Pass 0 (or less) to skip
+// CheckRedirect entirely and keep Go's default of 10.
+func RedirectLimit(maxRedirects int) func(req *http.Request, via []*http.Request) error {
+	if maxRedirects <= 0 {
+		return nil
+	}
+	return func(req *http.Request, via []*http.Request) error {
+		if len(via) >= maxRedirects {
+			return http.ErrUseLastResponse
+		}
+		// Defence-in-depth: explicitly validate every redirect hop.
+		// SafeTransport would already reject the dial, but this gives a
+		// clearer error and short-circuits before the network call.
+		return ValidateSSRFTarget(req.URL.String())
+	}
 }
 
 // NewRateLimitedClient returns an http.Client that rate-limits per host and
@@ -299,19 +337,8 @@ func NewRateLimitedClient(timeout time.Duration, rps float64, burst int, maxRedi
 		Timeout:   timeout,
 		Transport: NewRateLimitingTransport(SafeTransport, rps, burst),
 	}
-	if maxRedirects > 0 {
-		client.CheckRedirect = func(req *http.Request, via []*http.Request) error {
-			if len(via) >= maxRedirects {
-				return http.ErrUseLastResponse
-			}
-			// Defence-in-depth: explicitly validate every redirect hop.
-			// SafeTransport would already reject the dial, but this gives a
-			// clearer error and short-circuits before the network call.
-			if err := ValidateSSRFTarget(req.URL.String()); err != nil {
-				return err
-			}
-			return nil
-		}
+	if cr := RedirectLimit(maxRedirects); cr != nil {
+		client.CheckRedirect = cr
 	}
 	return client
 }
