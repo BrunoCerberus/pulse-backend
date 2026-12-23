@@ -228,7 +228,10 @@ func (c *Client) BatchUpdateSourceFetchState(ctx context.Context, updates []Sour
 		"batch update source fetch state failed", okStatus(http.StatusOK), nil)
 }
 
-// CreateFetchLog creates a new fetch log entry
+// CreateFetchLog creates a new fetch log entry. Uses callNoRetry: this is a
+// non-idempotent POST, and a retry after a gateway 502/503/504 or a network
+// error could leave a second "running" row that never completes. A single
+// failed attempt is logged and the run proceeds without a fetch log.
 func (c *Client) CreateFetchLog(ctx context.Context) (*models.FetchLog, error) {
 	log := &models.FetchLog{
 		StartedAt: time.Now().UTC(),
@@ -242,7 +245,7 @@ func (c *Client) CreateFetchLog(ctx context.Context) (*models.FetchLog, error) {
 	}
 
 	var logs []models.FetchLog
-	err = c.call(ctx, http.MethodPost, c.baseURL+"/fetch_logs", data, "failed to create fetch log",
+	err = c.callNoRetry(ctx, http.MethodPost, c.baseURL+"/fetch_logs", data, "failed to create fetch log",
 		okStatus(http.StatusCreated), []map[string]string{{"Prefer": "return=representation"}}, &logs)
 	if err != nil {
 		return nil, err
@@ -286,6 +289,28 @@ func isRetryable(statusCode int) bool {
 		statusCode == http.StatusGatewayTimeout
 }
 
+// doOnce issues exactly one HTTP request with no retry. Returned response
+// body is left open for the caller.
+func (c *Client) doOnce(ctx context.Context, method, url string, body []byte, extraHeaders []map[string]string) (*http.Response, error) {
+	var reqBody io.Reader
+	if body != nil {
+		reqBody = bytes.NewReader(body)
+	}
+
+	req, err := http.NewRequestWithContext(ctx, method, url, reqBody)
+	if err != nil {
+		return nil, err
+	}
+	c.setHeaders(req)
+	for _, headers := range extraHeaders {
+		for k, v := range headers {
+			req.Header.Set(k, v)
+		}
+	}
+
+	return c.httpClient.Do(req)
+}
+
 // doWithRetry executes an HTTP request with exponential backoff retry for transient errors.
 // Retries up to maxRetries times on 429/502/503/504 with 500ms, 1s, 2s delays.
 // Optional extraHeaders are applied to each request attempt. Both the request
@@ -294,23 +319,7 @@ func isRetryable(statusCode int) bool {
 func (c *Client) doWithRetry(ctx context.Context, method, url string, body []byte, extraHeaders ...map[string]string) (*http.Response, error) {
 	var lastErr error
 	for attempt := 0; attempt <= maxRetries; attempt++ {
-		var reqBody io.Reader
-		if body != nil {
-			reqBody = bytes.NewReader(body)
-		}
-
-		req, err := http.NewRequestWithContext(ctx, method, url, reqBody)
-		if err != nil {
-			return nil, err
-		}
-		c.setHeaders(req)
-		for _, headers := range extraHeaders {
-			for k, v := range headers {
-				req.Header.Set(k, v)
-			}
-		}
-
-		resp, err := c.httpClient.Do(req)
+		resp, err := c.doOnce(ctx, method, url, body, extraHeaders)
 		if err != nil {
 			lastErr = err
 			if attempt < maxRetries && !sleepCtx(ctx, retryWait(attempt)) {
@@ -375,7 +384,24 @@ func (c *Client) call(ctx context.Context, method, url string, body []byte, desc
 		return err
 	}
 	defer func() { _ = resp.Body.Close() }()
+	return validateResponse(resp, desc, expected, target)
+}
 
+// callNoRetry issues exactly one HTTP request, then validates and decodes it
+// the same way call does. Use it for non-idempotent POSTs where a retry could
+// duplicate the write.
+func (c *Client) callNoRetry(ctx context.Context, method, url string, body []byte, desc string, expected []int, extraHeaders []map[string]string, target any) error {
+	resp, err := c.doOnce(ctx, method, url, body, extraHeaders)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = resp.Body.Close() }()
+	return validateResponse(resp, desc, expected, target)
+}
+
+// validateResponse checks the status against expected and decodes the body
+// into target (nil discards it). The caller owns closing resp.Body.
+func validateResponse(resp *http.Response, desc string, expected []int, target any) error {
 	if !slices.Contains(expected, resp.StatusCode) {
 		return fmt.Errorf("%s: %s - %s", desc, resp.Status, readErrorBody(resp))
 	}

@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -1084,6 +1085,26 @@ func TestCreateFetchLog_Error(t *testing.T) {
 	client := newTestClient(server)
 	if _, err := client.CreateFetchLog(context.Background()); err == nil {
 		t.Error("expected error for 500 response")
+	}
+}
+
+func TestCreateFetchLog_NoRetryOnTransientError(t *testing.T) {
+	var attempts int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		atomic.AddInt32(&attempts, 1)
+		w.WriteHeader(http.StatusServiceUnavailable)
+		w.Write([]byte(`{"error": "db unavailable"}`))
+	}))
+	defer server.Close()
+
+	client := newTestClient(server)
+	if _, err := client.CreateFetchLog(context.Background()); err == nil {
+		t.Fatal("expected error for 503 response")
+	}
+	// Non-idempotent POST: a retryable status must not be retried, otherwise a
+	// gateway 502/503/504 can duplicate the "running" fetch log row.
+	if got := atomic.LoadInt32(&attempts); got != 1 {
+		t.Errorf("attempts = %d, want 1 (no retry)", got)
 	}
 }
 
