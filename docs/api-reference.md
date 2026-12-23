@@ -323,9 +323,12 @@ anon because it tells an attacker filling the database how close the quota is,
 and this endpoint answers anyone. The watchdog reads it directly through the
 service-role-only `get_db_size_bytes` RPC.
 
-`high_failure_count` counts sources with `consecutive_failures >= 3` whose
-circuit is not yet open. `stale_count` counts active sources with a closed
-circuit and no article fetched in the last 7 days.
+`high_failure_count` counts **active** sources with `consecutive_failures >= 3`
+whose circuit is not yet open; `circuit_open_count` likewise counts only active
+sources. Inactive rows are excluded from both: the worker never fetches them, so
+their frozen failure state says nothing about fleet health. `stale_count`
+counts active sources with a closed circuit and no article fetched in the last
+7 days.
 
 `latest_successful_fetch_at` is the newest `last_fetched_at` among active
 sources; that column records successful fetches. Values more than an hour ahead
