@@ -570,16 +570,28 @@ type mockStore struct {
 	bumpCtxErr         error
 	flushImageCtxErr   error
 	flushContentCtxErr error
+
+	// insertEntered/insertProceed gate InsertArticles so a test can cancel
+	// the run context while an insert is in flight; insertCtxErr records
+	// ctx.Err() observed once the gate releases.
+	insertEntered chan struct{}
+	insertProceed chan struct{}
+	insertCtxErr  error
 }
 
 func (m *mockStore) GetActiveSources(_ context.Context) ([]models.Source, error) {
 	return m.sources, m.sourcesErr
 }
 
-func (m *mockStore) InsertArticles(_ context.Context, articles []*models.Article) (int, int, error) {
+func (m *mockStore) InsertArticles(ctx context.Context, articles []*models.Article) (int, int, error) {
 	if m.insertPanic != "" {
 		panic(m.insertPanic)
 	}
+	if m.insertEntered != nil {
+		close(m.insertEntered)
+		<-m.insertProceed
+	}
+	m.insertCtxErr = ctx.Err()
 	return m.insertResult, m.insertSkipped, m.insertErr
 }
 
@@ -914,6 +926,56 @@ func TestBookkeepingContext_SurvivesCancellation(t *testing.T) {
 	}
 	if d := time.Until(deadline); d <= 0 || d > bookkeepingTimeout {
 		t.Errorf("persist ctx deadline = %v away, want in (0, %v]", d, bookkeepingTimeout)
+	}
+}
+
+// Cancelling after the feed is parsed but before the insert returns must not
+// discard the articles: InsertArticles receives a detached context.
+func TestProcessSource_InsertSurvivesCancellation(t *testing.T) {
+	var serverURL string
+	webServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		rss := fmt.Sprintf(`<?xml version="1.0" encoding="UTF-8"?>
+<rss version="2.0">
+  <channel>
+    <title>Test Feed</title>
+    <item>
+      <title>Test Article</title>
+      <link>%s/article/1</link>
+    </item>
+  </channel>
+</rss>`, serverURL)
+		w.Header().Set("Content-Type", "application/xml")
+		_, _ = w.Write([]byte(rss))
+	}))
+	defer webServer.Close()
+	serverURL = webServer.URL
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	db := &mockStore{
+		insertResult:  1,
+		insertEntered: make(chan struct{}),
+		insertProceed: make(chan struct{}),
+	}
+	source := models.Source{ID: "src-1", Name: "Test Source", FeedURL: webServer.URL + "/feed", Language: "en"}
+
+	done := make(chan models.FetchResult, 1)
+	go func() { done <- processSource(ctx, db, parser.New(parser.RateLimit{}), source) }()
+
+	<-db.insertEntered
+	cancel() // SIGTERM after parse, while the insert is in flight
+	close(db.insertProceed)
+
+	result := <-done
+	if db.insertCtxErr != nil {
+		t.Errorf("InsertArticles received a cancelled context: %v", db.insertCtxErr)
+	}
+	if result.Error != nil {
+		t.Errorf("expected insert to succeed despite cancellation, got %v", result.Error)
+	}
+	if result.ArticlesInserted != 1 {
+		t.Errorf("ArticlesInserted = %d, want 1", result.ArticlesInserted)
 	}
 }
 

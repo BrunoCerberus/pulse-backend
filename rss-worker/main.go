@@ -556,8 +556,14 @@ func processSource(ctx context.Context, db Store, rssParser *parser.Parser, sour
 
 	result.ArticlesFetched = len(parseResult.Articles)
 
-	// Insert articles (may return partial results alongside an error)
-	inserted, skipped, err := db.InsertArticles(ctx, parseResult.Articles)
+	// Insert on a detached, bounded context: the fetch may already have spent
+	// its timeout or been cancelled during enrichment, and dropping the whole
+	// parsed feed then is a pure loss (it would also bump consecutive_failures
+	// for a source that succeeded). Inserts are deduped by url_hash, so a
+	// retry next run is safe.
+	insertCtx, cancelInsert := bookkeepingContext(ctx)
+	defer cancelInsert()
+	inserted, skipped, err := db.InsertArticles(insertCtx, parseResult.Articles)
 	result.ArticlesInserted = inserted
 	result.ArticlesSkipped = skipped
 	if err != nil {
@@ -677,11 +683,9 @@ func runOGImageBackfill(ctx context.Context, db Store, imagePruneDays int, rc ru
 	// Flush whatever was queued even if runBackfill errored or was canceled -
 	// partial progress is more valuable than none. Articles whose writes fail
 	// here keep `image_url IS NULL` and resurface in the next run's candidate
-	// set, so there's no risk of permanent loss. Uses a detached context so
-	// cancellation cannot discard the queued work.
-	persistCtx, cancelPersist := bookkeepingContext(ctx)
-	defer cancelPersist()
-	if flushErr := flushUpdates(persistCtx, pending, db.BatchUpdateArticleImages); flushErr != nil {
+	// set, so there's no risk of permanent loss. flushUpdates gives each
+	// batch its own detached, bounded context.
+	if flushErr := flushUpdates(ctx, pending, db.BatchUpdateArticleImages); flushErr != nil {
 		logger.Warnf("Failed to flush og:image updates (%d queued): %v", len(pending), flushErr)
 	} else if len(pending) > 0 {
 		logger.Infof("Flushed %d og:image updates", len(pending))
@@ -727,7 +731,9 @@ func processOGImageBackfill(ctx context.Context, ogExtractor *parser.OGImageExtr
 
 // flushUpdates writes queued updates in chunks of database.BatchSize,
 // accumulating per-batch errors so one bad chunk doesn't drop the rest.
-// `flush` is the batch RPC (image or content updates).
+// Each batch gets its own detached, bounded context: one deadline must not
+// cover the whole flush, and cancellation of the run context must not
+// discard the queued work. `flush` is the batch RPC (image or content updates).
 func flushUpdates[T any](ctx context.Context, updates []T, flush func(context.Context, []T) error) error {
 	if len(updates) == 0 {
 		return nil
@@ -738,7 +744,10 @@ func flushUpdates[T any](ctx context.Context, updates []T, flush func(context.Co
 		if end > len(updates) {
 			end = len(updates)
 		}
-		if err := flush(ctx, updates[i:end]); err != nil {
+		batchCtx, cancelBatch := bookkeepingContext(ctx)
+		err := flush(batchCtx, updates[i:end])
+		cancelBatch()
+		if err != nil {
 			errs = append(errs, fmt.Errorf("batch %d-%d: %w", i, end, err))
 		}
 	}
@@ -818,11 +827,9 @@ func runContentBackfill(ctx context.Context, db Store, contentPruneDays int, rc 
 
 	// Flush whatever was queued even on error/cancel - same rationale as the
 	// image backfill: partial progress beats none, and unflushed articles
-	// resurface in the next run's candidate set naturally. Uses a detached
-	// context so cancellation cannot discard the queued work.
-	persistCtx, cancelPersist := bookkeepingContext(ctx)
-	defer cancelPersist()
-	if flushErr := flushUpdates(persistCtx, pending, db.BatchUpdateArticleContent); flushErr != nil {
+	// resurface in the next run's candidate set naturally. flushUpdates
+	// gives each batch its own detached, bounded context.
+	if flushErr := flushUpdates(ctx, pending, db.BatchUpdateArticleContent); flushErr != nil {
 		logger.Warnf("Failed to flush content updates (%d queued): %v", len(pending), flushErr)
 	} else if len(pending) > 0 {
 		logger.Infof("Flushed %d content updates", len(pending))
