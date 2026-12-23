@@ -110,14 +110,10 @@ interface HealthSummary {
   fetch_age_minutes: number | null;
 }
 
-function fetchSourceHealth(req: Request): Promise<ProxyResult> {
+function fetchSourceHealth(req: Request, serviceKey: string): Promise<ProxyResult> {
   // `source_health` is revoked from anon (migration 027), so this query runs
   // upstream as service_role: the watchdog can get the full fleet view while
   // api-source-health stays callable with `verify_jwt = false`.
-  const serviceKey = readEnv("SUPABASE_SERVICE_ROLE_KEY");
-  if (!serviceKey) {
-    throw new Error("Service configuration missing");
-  }
   return fetchFromSupabase(req, config, serviceKey);
 }
 
@@ -178,19 +174,19 @@ interface PayloadResult {
 }
 
 async function buildPayload(req: Request): Promise<PayloadResult> {
-  let result: ProxyResult;
-  try {
-    result = await fetchSourceHealth(req);
-  } catch (error) {
-    if (error instanceof Error && error.message === "Service configuration missing") {
-      return {
-        status: 500,
-        body: JSON.stringify({ error: "Service configuration missing" }),
-        cacheable: false,
-      };
-    }
-    throw error;
+  // The upstream query runs as service_role. A missing key is a deterministic
+  // configuration error, checked here rather than by matching an error
+  // message thrown deeper in the proxy.
+  const serviceKey = readEnv("SUPABASE_SERVICE_ROLE_KEY");
+  if (!serviceKey) {
+    return {
+      status: 500,
+      body: JSON.stringify({ error: "Service configuration missing" }),
+      cacheable: false,
+    };
   }
+
+  const result = await fetchSourceHealth(req, serviceKey);
   if (!isUpstreamSuccess(result.status)) {
     // Do NOT echo the upstream body. This query runs as service_role against
     // source_health (revoked from anon by migration 027), so its raw PostgREST
