@@ -23,6 +23,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"log/slog"
 	"os"
 	"os/signal"
 	"sync"
@@ -727,6 +728,26 @@ func runOGImageBackfill(ctx context.Context, db Store, imagePruneDays int, rc ru
 	return err
 }
 
+// classifyBackfillFetchError maps a backfill extract failure to its result.
+// Shared by the og:image and content backfills.
+//
+// A cancelled run (SIGTERM or timeout) defers without stamping a cooldown, so
+// the next run is not skipped for 24h. The check is on the run's context, not
+// the error: a normal per-request timeout still matches IsTransient and must
+// get the cooldown.
+func classifyBackfillFetchError(ctx context.Context, articleLog *slog.Logger, err error) backfillResult {
+	if ctx.Err() != nil {
+		articleLog.Info("backfill_run_cancelled", "err", err.Error())
+		return backfillRetryLater
+	}
+	if parser.IsTransient(err) {
+		articleLog.Info("backfill_transient", "err", err.Error())
+		return backfillCooldown
+	}
+	articleLog.Info("backfill_fetch_error", "err", err.Error())
+	return backfillNoUpdate
+}
+
 // processOGImageBackfill attempts to extract the og:image URL from a single
 // article's webpage. If a valid image is found and differs from the current
 // image, enqueues an ImageUpdate for the caller to batch-write later.
@@ -735,20 +756,7 @@ func processOGImageBackfill(ctx context.Context, ogExtractor *parser.OGImageExtr
 
 	ogImage, err := ogExtractor.ExtractOGImage(ctx, article.URL)
 	if err != nil {
-		// The run was cancelled or timed out: defer without stamping a
-		// cooldown, so the next run is not skipped for 24h. Check the run's
-		// context, not the error - a normal per-request timeout still matches
-		// IsTransient and must get the cooldown.
-		if ctx.Err() != nil {
-			articleLog.Info("backfill_run_cancelled", "err", err.Error())
-			return backfillRetryLater
-		}
-		if parser.IsTransient(err) {
-			articleLog.Info("backfill_transient", "err", err.Error())
-			return backfillCooldown
-		}
-		articleLog.Info("backfill_fetch_error", "err", err.Error())
-		return backfillNoUpdate
+		return classifyBackfillFetchError(ctx, articleLog, err)
 	}
 
 	if ogImage == "" {
@@ -895,20 +903,7 @@ func processContentBackfill(ctx context.Context, contentExtractor *parser.Conten
 
 	content, err := contentExtractor.ExtractTextContent(ctx, article.URL)
 	if err != nil {
-		// The run was cancelled or timed out: defer without stamping a
-		// cooldown, so the next run is not skipped for 24h. Check the run's
-		// context, not the error - a normal per-request timeout still matches
-		// IsTransient and must get the cooldown.
-		if ctx.Err() != nil {
-			articleLog.Info("backfill_run_cancelled", "err", err.Error())
-			return backfillRetryLater
-		}
-		if parser.IsTransient(err) {
-			articleLog.Info("backfill_transient", "err", err.Error())
-			return backfillCooldown
-		}
-		articleLog.Info("backfill_fetch_error", "err", err.Error())
-		return backfillNoUpdate
+		return classifyBackfillFetchError(ctx, articleLog, err)
 	}
 
 	if content == "" {

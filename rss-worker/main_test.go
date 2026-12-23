@@ -19,6 +19,7 @@ import (
 	"github.com/pulsefeed/rss-worker/internal/config"
 	"github.com/pulsefeed/rss-worker/internal/database"
 	"github.com/pulsefeed/rss-worker/internal/httputil"
+	"github.com/pulsefeed/rss-worker/internal/logger"
 	"github.com/pulsefeed/rss-worker/internal/models"
 	"github.com/pulsefeed/rss-worker/internal/parser"
 )
@@ -190,23 +191,47 @@ func TestProcessOGImageBackfill_CancelledRunDefers(t *testing.T) {
 	}
 }
 
-// A per-request client timeout during a live run is still a transient failure
-// and must get the cooldown - only the run's own cancellation defers.
-func TestProcessOGImageBackfill_ClientTimeoutStillCoolds(t *testing.T) {
+// Table test for the shared backfill error classifier: only the run's own
+// cancellation defers, while a per-request client timeout or any transient
+// failure still gets the cooldown.
+func TestClassifyBackfillFetchError(t *testing.T) {
+	// A stalled server whose handler returns when the request is cancelled, so
+	// closing the server does not hang.
 	webServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		time.Sleep(10150 * time.Millisecond) // stall past the 10s client timeout
+		select {
+		case <-r.Context().Done():
+		case <-time.After(5 * time.Second):
+		}
 	}))
 	defer webServer.Close()
 
-	ogExtractor := parser.NewOGImageExtractor(parser.RateLimit{})
-	article := database.ArticleForBackfill{
-		URLHash: "hash-1",
-		URL:     webServer.URL,
+	// ~50ms client timeout: the request times out while the run context is live.
+	client := httputil.NewRateLimitedClient(50*time.Millisecond, 100.0, 10, 0)
+	_, timeoutErr := client.Get(webServer.URL)
+	if timeoutErr == nil {
+		t.Fatal("expected a client timeout, got nil")
 	}
-	queue, _ := captureQueue()
 
-	if got := processOGImageBackfill(context.Background(), ogExtractor, article, queue); got != backfillCooldown {
-		t.Errorf("client timeout on a live run: got %v, want backfillCooldown", got)
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel() // SIGTERM before the fetch starts
+
+	for _, tt := range []struct {
+		name string
+		ctx  context.Context
+		err  error
+		want backfillResult
+	}{
+		{"cancelled run defers", ctx, errors.New("anything"), backfillRetryLater},
+		{"client timeout on a live run cools down", context.Background(), timeoutErr, backfillCooldown},
+		{"500 FetchError cools down", context.Background(), &parser.FetchError{URL: "https://example.com", Status: 500}, backfillCooldown},
+		{"permanent error retires", context.Background(), errors.New("readability: too many elements to parse"), backfillNoUpdate},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			articleLog := logger.With("kind", "og_image")
+			if got := classifyBackfillFetchError(tt.ctx, articleLog, tt.err); got != tt.want {
+				t.Errorf("got %v, want %v", got, tt.want)
+			}
+		})
 	}
 }
 
@@ -347,26 +372,6 @@ func TestProcessContentBackfill_CancelledRunDefers(t *testing.T) {
 
 	if got := processContentBackfill(ctx, contentExtractor, article, queue); got != backfillRetryLater {
 		t.Errorf("cancelled run: got %v, want backfillRetryLater", got)
-	}
-}
-
-// A per-request client timeout during a live run is still a transient failure
-// and must get the cooldown - only the run's own cancellation defers.
-func TestProcessContentBackfill_ClientTimeoutStillCoolds(t *testing.T) {
-	webServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		time.Sleep(15150 * time.Millisecond) // stall past the 15s client timeout
-	}))
-	defer webServer.Close()
-
-	contentExtractor := parser.NewContentExtractor(parser.RateLimit{})
-	article := database.ArticleForContentBackfill{
-		URLHash: "hash-1",
-		URL:     webServer.URL,
-	}
-	queue, _ := captureContentQueue()
-
-	if got := processContentBackfill(context.Background(), contentExtractor, article, queue); got != backfillCooldown {
-		t.Errorf("client timeout on a live run: got %v, want backfillCooldown", got)
 	}
 }
 
