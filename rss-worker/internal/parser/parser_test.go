@@ -1482,8 +1482,8 @@ func TestRateLimit_Defaults(t *testing.T) {
 }
 
 // TestFetchError covers the error's message format and IsTransient's status
-// classification: transport errors and 5xx/408/429 are retryable; 404/403 and
-// a redirect cap (3xx) are permanent.
+// classification: 5xx/408/429 are retryable; 404/403 and a redirect cap (3xx)
+// are permanent.
 func TestFetchError(t *testing.T) {
 	err := &FetchError{URL: "https://example.com/a", Status: 503}
 	if got := err.Error(); got != "fetch https://example.com/a: status 503" {
@@ -1506,11 +1506,50 @@ func TestFetchError(t *testing.T) {
 			t.Errorf("IsTransient(status %d) = %v, want %v", tt.status, got, tt.want)
 		}
 	}
+}
 
-	if !IsTransient(errors.New("dial tcp: connection refused")) {
-		t.Error("transport error should be transient")
+// TestIsTransientClassification pins the allowlist: only known-transient
+// failures retry; unknown, deterministic, and policy failures are permanent.
+func TestIsTransientClassification(t *testing.T) {
+	// A net timeout, the canonical transient transport failure.
+	var netErr net.Error = &timeoutError{}
+	wrapped := fmt.Errorf("get https://example.com: %w", netErr)
+
+	for _, tt := range []struct {
+		name string
+		err  error
+		want bool
+	}{
+		{"nil is not transient", nil, false},
+		{"context.Canceled", context.Canceled, true},
+		{"context.DeadlineExceeded", context.DeadlineExceeded, true},
+		{"wrapped context.Canceled", fmt.Errorf("fetch: %w", context.Canceled), true},
+		{"net timeout", netErr, true},
+		{"wrapped net timeout", wrapped, true},
+		{"connection reset", errors.New("read tcp 10.0.0.1:443: connection reset by peer"), true},
+		{"FetchError 5xx", &FetchError{URL: "https://example.com", Status: 502}, true},
+		{"SSRF blocked", fmt.Errorf("%w: 127.0.0.1", httputil.ErrBlockedByPolicy), false},
+		{"readability limit", errors.New("readability: too many elements to parse"), false},
+		{"TLS failure", errors.New("x509: certificate has expired or is not yet valid"), false},
+		{"DNS failure", errors.New("dial tcp: lookup example.com: no such host"), false},
+		{"connection refused", errors.New("dial tcp: connection refused"), false},
+		{"malformed URL", errors.New("parse \"htp://\": missing protocol scheme"), false},
+		{"unknown error", errors.New("something unexpected"), false},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			if got := IsTransient(tt.err); got != tt.want {
+				t.Errorf("IsTransient(%v) = %v, want %v", tt.err, got, tt.want)
+			}
+		})
 	}
 }
+
+// timeoutError is a minimal net.Error with Timeout() == true.
+type timeoutError struct{}
+
+func (e *timeoutError) Error() string   { return "i/o timeout" }
+func (e *timeoutError) Timeout() bool   { return true }
+func (e *timeoutError) Temporary() bool { return true }
 
 // TestParseFeed_NewRequestError covers the `http.NewRequestWithContext` error
 // branch — a URL with an invalid percent-escape fails URL parsing.

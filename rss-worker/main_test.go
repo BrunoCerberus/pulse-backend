@@ -1551,11 +1551,12 @@ func TestRunFetch_GetSourcesErrorAndUpdateLogError(t *testing.T) {
 	}
 }
 
-// --- processContentBackfill: transport-level extract error ---
+// --- processContentBackfill: connection refused is permanent ---
 
 func TestProcessContentBackfill_ExtractTransportError(t *testing.T) {
-	// Closed server → connection refused → ExtractTextContent returns err != nil
-	// (non-200 status paths return "", nil, so we need a real transport error).
+	// Closed server -> connection refused. Under the transient allowlist this
+	// is permanent (not a timeout/reset), so the article is charged an
+	// attempt and nothing is queued.
 	webServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {}))
 	unreachableURL := webServer.URL
 	webServer.Close()
@@ -1564,15 +1565,15 @@ func TestProcessContentBackfill_ExtractTransportError(t *testing.T) {
 	article := database.ArticleForContentBackfill{URLHash: "hash-1", URL: unreachableURL}
 	queue, queued := captureContentQueue()
 
-	if result := processContentBackfill(context.Background(), contentExtractor, article, queue); result != backfillRetryLater {
-		t.Errorf("expected backfillRetryLater (transport error), got %v", result)
+	if result := processContentBackfill(context.Background(), contentExtractor, article, queue); result != backfillNoUpdate {
+		t.Errorf("expected backfillNoUpdate (permanent), got %v", result)
 	}
 	if len(*queued) != 0 {
 		t.Errorf("expected no updates queued on extract error, got %+v", *queued)
 	}
 }
 
-// --- processOGImageBackfill: transport-level extract error ---
+// --- processOGImageBackfill: connection refused is permanent ---
 
 func TestProcessOGImageBackfill_ExtractTransportError(t *testing.T) {
 	webServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {}))
@@ -1583,8 +1584,8 @@ func TestProcessOGImageBackfill_ExtractTransportError(t *testing.T) {
 	article := database.ArticleForBackfill{URLHash: "hash-1", URL: unreachableURL}
 	queue, queued := captureQueue()
 
-	if result := processOGImageBackfill(context.Background(), ogExtractor, article, queue); result != backfillRetryLater {
-		t.Errorf("expected backfillRetryLater (transport error), got %v", result)
+	if result := processOGImageBackfill(context.Background(), ogExtractor, article, queue); result != backfillNoUpdate {
+		t.Errorf("expected backfillNoUpdate (permanent), got %v", result)
 	}
 	if len(*queued) != 0 {
 		t.Errorf("expected no updates queued on extract error, got %+v", *queued)
