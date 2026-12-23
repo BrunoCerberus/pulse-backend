@@ -73,6 +73,80 @@ const DEFAULT_MAX_VALUE_LENGTH = 256;
 const ORDER_PATTERN = /^([a-z_][a-z0-9_]*)\.(asc|desc)(?:\.(nullsfirst|nullslast))?$/i;
 
 /**
+ * Injectable seams (DIP). Production delegates to real fetch and Deno.env;
+ * tests swap these instead of monkey-patching `globalThis.fetch`, so nothing
+ * outside a test needs to touch process globals.
+ */
+let fetchImpl: typeof fetch = (input, init) => globalThis.fetch(input, init);
+let envImpl: (name: string) => string | undefined = (name) => Deno.env.get(name);
+
+export function setFetchImpl(impl: typeof fetch): void {
+  fetchImpl = impl;
+}
+
+export function resetFetchImpl(): void {
+  fetchImpl = (input, init) => globalThis.fetch(input, init);
+}
+
+export function setEnvImpl(get: (name: string) => string | undefined): void {
+  envImpl = get;
+}
+
+export function resetEnvImpl(): void {
+  envImpl = (name) => Deno.env.get(name);
+}
+
+/** Reads an env var through the seam; the one place env is touched. */
+export function readEnv(name: string): string | undefined {
+  return envImpl(name);
+}
+
+function supabaseRestUrl(path: string): string {
+  const supabaseUrl = readEnv("SUPABASE_URL");
+  if (!supabaseUrl) throw new Error("SUPABASE_URL not configured");
+  return `${supabaseUrl}/rest/v1/${path}`;
+}
+
+interface DoFetchOptions {
+  /** Overrides SUPABASE_ANON_KEY for both auth headers (service-role use). */
+  key?: string;
+  method?: "GET" | "POST";
+  body?: unknown;
+}
+
+/**
+ * Core upstream call: one fetch, JSON auth headers, body decode, and
+ * content-range capture. Every Supabase request in the codebase goes through
+ * here, so auth, status, and body handling are defined exactly once.
+ */
+async function doSupabaseFetch(
+  url: string,
+  options: DoFetchOptions = {},
+): Promise<ProxyResult> {
+  const key = options.key ?? readEnv("SUPABASE_ANON_KEY");
+  if (!key) throw new Error("SUPABASE_ANON_KEY not configured");
+
+  const response = await fetchImpl(url, {
+    method: options.method ?? "GET",
+    headers: {
+      apikey: key,
+      Authorization: `Bearer ${key}`,
+      "Content-Type": "application/json",
+      Prefer: "count=estimated",
+    },
+    body: options.body === undefined ? undefined : JSON.stringify(options.body),
+  });
+
+  const data = await response.text();
+
+  return {
+    data,
+    status: response.status,
+    contentRange: response.headers.get("content-range"),
+  };
+}
+
+/**
  * Rejects oversized request URIs before any DB work happens. Call this at
  * the top of every handler that uses the proxy.
  *
@@ -207,13 +281,8 @@ export function isCacheableResult(data: string): boolean {
  * caching and request fingerprinting).
  */
 export function buildProxyUrl(req: Request, config: ProxyConfig): string {
-  const supabaseUrl = Deno.env.get("SUPABASE_URL");
-  if (!supabaseUrl) {
-    throw new Error("SUPABASE_URL not configured");
-  }
-
   const requestUrl = new URL(req.url);
-  const targetUrl = new URL(`${supabaseUrl}/rest/v1/${config.table}`);
+  const targetUrl = new URL(supabaseRestUrl(config.table));
   const maxValueLength = config.maxValueLength ?? DEFAULT_MAX_VALUE_LENGTH;
 
   // Always force defaultSelect — never honor client `select`. This is the
@@ -283,32 +352,26 @@ export function buildCacheKey(
   return `${prefix}:${url.search}`;
 }
 
-export async function fetchFromSupabase(
+export function fetchFromSupabase(
   req: Request,
   config: ProxyConfig,
+  key?: string,
 ): Promise<ProxyResult> {
-  const supabaseKey = Deno.env.get("SUPABASE_ANON_KEY");
-  if (!supabaseKey) {
-    throw new Error("SUPABASE_ANON_KEY not configured");
-  }
+  return doSupabaseFetch(buildProxyUrl(req, config), { key });
+}
 
-  const targetUrl = buildProxyUrl(req, config);
-
-  const response = await fetch(targetUrl, {
-    method: "GET",
-    headers: {
-      apikey: supabaseKey,
-      Authorization: `Bearer ${supabaseKey}`,
-      "Content-Type": "application/json",
-      Prefer: "count=estimated",
-    },
+/**
+ * POST to a Supabase RPC function with the anon (or supplied) key. The body is
+ * JSON-encoded by the caller; the response is returned like `fetchFromSupabase`.
+ */
+export function fetchFromRpc(
+  rpcPath: string,
+  body: unknown,
+  key?: string,
+): Promise<ProxyResult> {
+  return doSupabaseFetch(supabaseRestUrl(`rpc/${rpcPath}`), {
+    key,
+    method: "POST",
+    body,
   });
-
-  const data = await response.text();
-
-  return {
-    data,
-    status: response.status,
-    contentRange: response.headers.get("content-range"),
-  };
 }

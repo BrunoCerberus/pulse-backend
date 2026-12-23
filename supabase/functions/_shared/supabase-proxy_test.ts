@@ -2,6 +2,7 @@ import { assert, assertEquals, assertRejects, assertStringIncludes } from "@std/
 import {
   buildCacheKey,
   buildProxyUrl,
+  fetchFromRpc,
   fetchFromSupabase,
   isBooleanEqFilter,
   isBooleanFilter,
@@ -12,38 +13,21 @@ import {
   isUuidFilter,
   MAX_QUERY_STRING_LEN,
   type ProxyConfig,
+  readEnv,
+  resetEnvImpl,
+  resetFetchImpl,
+  setEnvImpl,
+  setFetchImpl,
   tooLong,
 } from "./supabase-proxy.ts";
+
+import { withEnv } from "./test-helpers.ts";
 
 const baseConfig: ProxyConfig = {
   table: "articles",
   allowedParams: [],
   defaultSelect: "id,title",
 };
-
-function withEnv(
-  env: Record<string, string | undefined>,
-  fn: () => void | Promise<void>,
-): () => Promise<void> {
-  return async () => {
-    const originals: Record<string, string | undefined> = {};
-    for (const k of Object.keys(env)) {
-      originals[k] = Deno.env.get(k);
-    }
-    try {
-      for (const [k, v] of Object.entries(env)) {
-        if (v === undefined) Deno.env.delete(k);
-        else Deno.env.set(k, v);
-      }
-      await fn();
-    } finally {
-      for (const [k, v] of Object.entries(originals)) {
-        if (v === undefined) Deno.env.delete(k);
-        else Deno.env.set(k, v);
-      }
-    }
-  };
-}
 
 // --- buildProxyUrl ---
 
@@ -339,15 +323,15 @@ Deno.test(
       SUPABASE_ANON_KEY: "test-key",
     },
     async () => {
-      const originalFetch = globalThis.fetch;
       try {
-        globalThis.fetch = (_input: string | URL | Request, _init?: RequestInit) =>
+        setFetchImpl((_input: string | URL | Request, _init?: RequestInit) =>
           Promise.resolve(
             new Response('[{"id":"1"}]', {
               status: 200,
               headers: { "Content-Type": "application/json" },
             }),
-          );
+          )
+        );
         const result = await fetchFromSupabase(
           new Request("http://localhost/test"),
           baseConfig,
@@ -355,7 +339,7 @@ Deno.test(
         assertEquals(result.status, 200);
         assertEquals(result.data, '[{"id":"1"}]');
       } finally {
-        globalThis.fetch = originalFetch;
+        resetFetchImpl();
       }
     },
   ),
@@ -369,9 +353,8 @@ Deno.test(
       SUPABASE_ANON_KEY: "test-key",
     },
     async () => {
-      const originalFetch = globalThis.fetch;
       try {
-        globalThis.fetch = (_input: string | URL | Request, _init?: RequestInit) =>
+        setFetchImpl((_input: string | URL | Request, _init?: RequestInit) =>
           Promise.resolve(
             new Response("[]", {
               status: 200,
@@ -380,14 +363,15 @@ Deno.test(
                 "Content-Range": "0-9/100",
               },
             }),
-          );
+          )
+        );
         const result = await fetchFromSupabase(
           new Request("http://localhost/test"),
           baseConfig,
         );
         assertEquals(result.contentRange, "0-9/100");
       } finally {
-        globalThis.fetch = originalFetch;
+        resetFetchImpl();
       }
     },
   ),
@@ -401,19 +385,19 @@ Deno.test(
       SUPABASE_ANON_KEY: "test-key",
     },
     async () => {
-      const originalFetch = globalThis.fetch;
       try {
-        globalThis.fetch = (_input: string | URL | Request, _init?: RequestInit) =>
+        setFetchImpl((_input: string | URL | Request, _init?: RequestInit) =>
           Promise.resolve(
             new Response('{"error":"bad request"}', { status: 400 }),
-          );
+          )
+        );
         const result = await fetchFromSupabase(
           new Request("http://localhost/test"),
           baseConfig,
         );
         assertEquals(result.status, 400);
       } finally {
-        globalThis.fetch = originalFetch;
+        resetFetchImpl();
       }
     },
   ),
@@ -427,24 +411,103 @@ Deno.test(
       SUPABASE_ANON_KEY: "test-key",
     },
     async () => {
-      const originalFetch = globalThis.fetch;
       let captured: Headers | undefined;
       try {
-        globalThis.fetch = (input: string | URL | Request, init?: RequestInit) => {
+        setFetchImpl((input: string | URL | Request, init?: RequestInit) => {
           if (init?.headers) captured = new Headers(init.headers as HeadersInit);
           else if (input instanceof Request) captured = input.headers;
           return Promise.resolve(new Response("[]", { status: 200 }));
-        };
+        });
         await fetchFromSupabase(
           new Request("http://localhost/test"),
           baseConfig,
         );
         assertEquals(captured?.get("Prefer"), "count=estimated");
       } finally {
-        globalThis.fetch = originalFetch;
+        resetFetchImpl();
       }
     },
   ),
+);
+
+Deno.test(
+  "fetchFromSupabase uses the supplied key over SUPABASE_ANON_KEY",
+  withEnv(
+    {
+      SUPABASE_URL: "https://test.supabase.co",
+      SUPABASE_ANON_KEY: "anon-key",
+    },
+    async () => {
+      let captured: Headers | undefined;
+      try {
+        setFetchImpl((_input: string | URL | Request, init?: RequestInit) => {
+          captured = new Headers(init?.headers as HeadersInit);
+          return Promise.resolve(new Response("[]", { status: 200 }));
+        });
+        await fetchFromSupabase(
+          new Request("http://localhost/test"),
+          baseConfig,
+          "service-key",
+        );
+        assertEquals(captured?.get("apikey"), "service-key");
+        assertEquals(captured?.get("Authorization"), "Bearer service-key");
+      } finally {
+        resetFetchImpl();
+      }
+    },
+  ),
+);
+
+// --- fetchFromRpc ---
+
+Deno.test(
+  "fetchFromRpc POSTs the JSON body to the rpc path with the supplied key",
+  withEnv(
+    {
+      SUPABASE_URL: "https://test.supabase.co",
+      SUPABASE_ANON_KEY: "anon-key",
+    },
+    async () => {
+      let capturedUrl: string | undefined;
+      let captured: { method?: string; body?: string } = {};
+      try {
+        setFetchImpl((input: string | URL | Request, init?: RequestInit) => {
+          capturedUrl = String(input);
+          captured = {
+            method: init?.method,
+            body: init?.body as string | undefined,
+          };
+          return Promise.resolve(new Response("[]", { status: 200 }));
+        });
+        await fetchFromRpc(
+          "search_articles",
+          { q: "test", result_offset: 5 },
+          "service-key",
+        );
+        assertEquals(capturedUrl, "https://test.supabase.co/rest/v1/rpc/search_articles");
+        assertEquals(captured.method, "POST");
+        assertEquals(JSON.parse(captured.body!), { q: "test", result_offset: 5 });
+      } finally {
+        resetFetchImpl();
+      }
+    },
+  ),
+);
+
+// --- env seam ---
+
+Deno.test(
+  "setEnvImpl overrides env reads; resetEnvImpl restores Deno.env",
+  withEnv({ SUPABASE_URL: "https://real.supabase.co" }, () => {
+    try {
+      setEnvImpl((name) => name === "SUPABASE_URL" ? "https://stub.supabase.co" : undefined);
+      assertEquals(readEnv("SUPABASE_URL"), "https://stub.supabase.co");
+      assertEquals(readEnv("SUPABASE_ANON_KEY"), undefined);
+    } finally {
+      resetEnvImpl();
+    }
+    assertEquals(readEnv("SUPABASE_URL"), "https://real.supabase.co");
+  }),
 );
 
 Deno.test("isUuidFilter accepts only UUID value(s)", () => {

@@ -10,30 +10,21 @@
  *
  * @module api-health
  */
-import { corsHeaders, handleCors } from "../_shared/cors.ts";
+import { handleCors } from "../_shared/cors.ts";
 import { CacheDurations, cacheHeaders } from "../_shared/cache.ts";
+import { corsJsonHeaders, jsonResponse, methodGuard } from "../_shared/http.ts";
 
 export function handler(req: Request): Response {
   const corsResponse = handleCors(req);
   if (corsResponse) return corsResponse;
 
-  if (req.method !== "GET") {
-    return new Response(JSON.stringify({ error: "Method not allowed" }), {
-      status: 405,
-      headers: { ...corsHeaders, "Content-Type": "application/json" },
-    });
-  }
+  const notAllowed = methodGuard(req);
+  if (notAllowed) return notAllowed;
 
-  return new Response(
+  return jsonResponse(
     JSON.stringify({ status: "ok" }),
-    {
-      status: 200,
-      headers: {
-        ...corsHeaders,
-        ...cacheHeaders(CacheDurations.HEALTH),
-        "Content-Type": "application/json",
-      },
-    },
+    200,
+    corsJsonHeaders(cacheHeaders(CacheDurations.HEALTH)),
   );
 }
 

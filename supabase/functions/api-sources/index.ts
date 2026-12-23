@@ -24,6 +24,7 @@
  */
 import { corsHeaders, handleCors } from "../_shared/cors.ts";
 import { CacheDurations, cacheHeaders } from "../_shared/cache.ts";
+import { corsJsonHeaders, jsonError, jsonResponse, methodGuard } from "../_shared/http.ts";
 import {
   buildCacheKey,
   fetchFromSupabase,
@@ -61,18 +62,14 @@ export async function handler(req: Request): Promise<Response> {
   const corsResponse = handleCors(req);
   if (corsResponse) return corsResponse;
 
-  if (req.method !== "GET") {
-    return new Response(JSON.stringify({ error: "Method not allowed" }), {
-      status: 405,
-      headers: { ...corsHeaders, "Content-Type": "application/json" },
-    });
-  }
+  const notAllowed = methodGuard(req);
+  if (notAllowed) return notAllowed;
 
   const oversized = tooLong(req, corsHeaders);
   if (oversized) return oversized;
 
   try {
-    // Canonical cache key — junk/empty/oversized params never inflate cache.
+    // Canonical cache key - junk/empty/oversized params never inflate cache.
     const cacheKey = buildCacheKey("sources", req, config);
 
     let data: string;
@@ -88,7 +85,7 @@ export async function handler(req: Request): Promise<Response> {
       if (!isUpstreamSuccess(result.status)) {
         // Mask any unsuccessful upstream response (PostgREST errors, gateway
         // HTML) with a generic JSON body.
-        data = JSON.stringify({ error: "upstream error" });
+        return jsonError(result.status, "upstream error", corsHeaders);
       } else {
         data = result.data;
         // Only on success: a masked error body must not carry a range header
@@ -103,27 +100,19 @@ export async function handler(req: Request): Promise<Response> {
       }
     }
 
-    const headers: Record<string, string> = {
-      ...corsHeaders,
-      ...cacheHeaders(CacheDurations.SOURCES),
-      "Content-Type": "application/json",
-    };
+    const headers: Record<string, string> = corsJsonHeaders(
+      cacheHeaders(CacheDurations.SOURCES),
+    );
     if (contentRange) {
       // Tells the caller how much of the collection this page covers; without
       // it a 206 is indistinguishable from a complete result.
       headers["Content-Range"] = contentRange;
     }
 
-    return new Response(data, { status, headers });
+    return jsonResponse(data, status, headers);
   } catch (error) {
     console.error("Error fetching sources:", error);
-    return new Response(
-      JSON.stringify({ error: "Internal server error" }),
-      {
-        status: 500,
-        headers: { ...corsHeaders, "Content-Type": "application/json" },
-      },
-    );
+    return jsonError(500, "Internal server error", corsHeaders);
   }
 }
 

@@ -42,18 +42,21 @@
 import { corsHeaders, handleCors } from "../_shared/cors.ts";
 import {
   buildCacheKey,
-  buildProxyUrl,
+  fetchFromSupabase,
   isBooleanEqFilter,
   isSingleSlugEqFilter,
   isSingleUuidEqFilter,
   isUpstreamSuccess,
   type ProxyConfig,
+  type ProxyResult,
+  readEnv,
   tooLong,
 } from "../_shared/supabase-proxy.ts";
 import { getCached, setCached } from "../_shared/memory-cache.ts";
 import { CacheDurations, cacheHeaders } from "../_shared/cache.ts";
+import { jsonError, jsonResponse, methodGuard } from "../_shared/http.ts";
 
-// This endpoint runs upstream as service_role (see privilegedHeaders), so
+// This endpoint runs upstream as service_role (see fetchSourceHealth), so
 // validating the filter values keeps a malformed id/slug from costing a
 // service-role DB round-trip and from minting a unique cache key. Each filter
 // takes a single `eq.` value: `neq.` / `in.(…)` match most of the fleet, and a
@@ -107,23 +110,15 @@ interface HealthSummary {
   fetch_age_minutes: number | null;
 }
 
-function privilegedHeaders(): { url: string; headers: Record<string, string> } | null {
-  // `source_health` is now revoked from anon (migration 027). The Edge
-  // Function authenticates upstream as service_role so the watchdog can
-  // get the full fleet view while api-source-health stays callable with
-  // `verify_jwt = false`.
-  const supabaseUrl = Deno.env.get("SUPABASE_URL");
-  const serviceKey = Deno.env.get("SUPABASE_SERVICE_ROLE_KEY");
-  if (!supabaseUrl || !serviceKey) return null;
-  return {
-    url: supabaseUrl,
-    headers: {
-      apikey: serviceKey,
-      Authorization: `Bearer ${serviceKey}`,
-      "Content-Type": "application/json",
-      Prefer: "count=estimated",
-    },
-  };
+function fetchSourceHealth(req: Request): Promise<ProxyResult> {
+  // `source_health` is revoked from anon (migration 027), so this query runs
+  // upstream as service_role: the watchdog can get the full fleet view while
+  // api-source-health stays callable with `verify_jwt = false`.
+  const serviceKey = readEnv("SUPABASE_SERVICE_ROLE_KEY");
+  if (!serviceKey) {
+    throw new Error("Service configuration missing");
+  }
+  return fetchFromSupabase(req, config, serviceKey);
 }
 
 export function summarize(rows: SourceHealthRow[]): HealthSummary {
@@ -175,36 +170,26 @@ export function summarize(rows: SourceHealthRow[]): HealthSummary {
   };
 }
 
-async function fetchSourceHealth(
-  req: Request,
-): Promise<{ status: number; data: string; contentRange: string | null } | null> {
-  const priv = privilegedHeaders();
-  if (!priv) return null;
-  const targetUrl = buildProxyUrl(req, config);
-  const response = await fetch(targetUrl, {
-    method: "GET",
-    headers: priv.headers,
-  });
-  const data = await response.text();
-  return {
-    status: response.status,
-    data,
-    contentRange: response.headers.get("content-range"),
-  };
+interface PayloadResult {
+  status: number;
+  body: string;
+  cacheable: boolean;
+  contentRange?: string | null;
 }
 
-async function buildPayload(
-  req: Request,
-): Promise<
-  { status: number; body: string; cacheable: boolean; contentRange?: string | null }
-> {
-  const result = await fetchSourceHealth(req);
-  if (result === null) {
-    return {
-      status: 500,
-      body: JSON.stringify({ error: "Service configuration missing" }),
-      cacheable: false,
-    };
+async function buildPayload(req: Request): Promise<PayloadResult> {
+  let result: ProxyResult;
+  try {
+    result = await fetchSourceHealth(req);
+  } catch (error) {
+    if (error instanceof Error && error.message === "Service configuration missing") {
+      return {
+        status: 500,
+        body: JSON.stringify({ error: "Service configuration missing" }),
+        cacheable: false,
+      };
+    }
+    throw error;
   }
   if (!isUpstreamSuccess(result.status)) {
     // Do NOT echo the upstream body. This query runs as service_role against
@@ -219,7 +204,7 @@ async function buildPayload(
     };
   }
   // A 206 means PostgREST truncated the rows. `summarize` over a subset
-  // undercounts every field, and this endpoint feeds the watchdog — handing
+  // undercounts every field, and this endpoint feeds the watchdog: handing
   // back numbers that look complete invites a silent false "healthy" exactly
   // when the fleet has grown past the row cap. Refuse instead: no summary is
   // safer than a wrong one.
@@ -243,7 +228,7 @@ async function buildPayload(
   // hot (unfiltered) watchdog entry from the bounded LRU.
   //
   // Nor a partial one. A 206 means PostgREST truncated the rows, so `summary`
-  // is computed over a subset and describes less than the whole fleet —
+  // is computed over a subset and describes less than the whole fleet:
   // caching that would serve a wrong total as if it were complete. The status
   // is propagated rather than flattened to 200 so callers can tell.
   return { status: 200, body: JSON.stringify(payload), cacheable: rows.length > 0 };
@@ -253,12 +238,8 @@ export async function handler(req: Request): Promise<Response> {
   const corsResponse = handleCors(req);
   if (corsResponse) return corsResponse;
 
-  if (req.method !== "GET") {
-    return new Response(JSON.stringify({ error: "Method not allowed" }), {
-      status: 405,
-      headers: { ...corsHeaders, "Content-Type": "application/json" },
-    });
-  }
+  const notAllowed = methodGuard(req);
+  if (notAllowed) return notAllowed;
 
   const oversized = tooLong(req, corsHeaders);
   if (oversized) return oversized;
@@ -266,14 +247,11 @@ export async function handler(req: Request): Promise<Response> {
   try {
     const cacheKey = buildCacheKey("source-health", req, config);
     const cached = getCached(cacheKey);
-    if (cached) {
-      return new Response(cached, {
-        status: 200,
-        headers: {
-          ...corsHeaders,
-          ...cacheHeaders(CacheDurations.SOURCE_HEALTH),
-          "Content-Type": "application/json",
-        },
+    if (cached !== null) {
+      return jsonResponse(cached, 200, {
+        ...corsHeaders,
+        ...cacheHeaders(CacheDurations.SOURCE_HEALTH),
+        "Content-Type": "application/json",
       });
     }
     const { status, body, cacheable, contentRange } = await buildPayload(req);
@@ -290,16 +268,10 @@ export async function handler(req: Request): Promise<Response> {
     if (contentRange) {
       headers["Content-Range"] = contentRange;
     }
-    return new Response(body, { status, headers });
+    return jsonResponse(body, status, headers);
   } catch (error) {
     console.error("Error fetching source health:", error);
-    return new Response(
-      JSON.stringify({ error: "Internal server error" }),
-      {
-        status: 500,
-        headers: { ...corsHeaders, "Content-Type": "application/json" },
-      },
-    );
+    return jsonError(500, "Internal server error", corsHeaders);
   }
 }
 

@@ -1,18 +1,8 @@
 import { assertEquals } from "@std/assert";
 import { handler, summarize } from "./index.ts";
+import { SERVICE_ENV_NAMES, withSupabaseEnv } from "../_shared/test-helpers.ts";
 import { clearCache } from "../_shared/memory-cache.ts";
-
-function setupEnv() {
-  Deno.env.set("SUPABASE_URL", "https://test.supabase.co");
-  Deno.env.set("SUPABASE_SERVICE_ROLE_KEY", "test-service-key");
-}
-
-function restoreEnv(originalUrl?: string, originalKey?: string) {
-  if (originalUrl) Deno.env.set("SUPABASE_URL", originalUrl);
-  else Deno.env.delete("SUPABASE_URL");
-  if (originalKey) Deno.env.set("SUPABASE_SERVICE_ROLE_KEY", originalKey);
-  else Deno.env.delete("SUPABASE_SERVICE_ROLE_KEY");
-}
+import { setFetchImpl } from "../_shared/supabase-proxy.ts";
 
 function urlOf(input: string | URL | Request): string {
   return typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
@@ -44,11 +34,7 @@ function row(overrides: Record<string, unknown> = {}) {
 
 Deno.test("GET success returns summary + sources with 60s cache", async () => {
   clearCache();
-  const origUrl = Deno.env.get("SUPABASE_URL");
-  const origKey = Deno.env.get("SUPABASE_SERVICE_ROLE_KEY");
-  const origFetch = globalThis.fetch;
-  try {
-    setupEnv();
+  await withSupabaseEnv(async () => {
     const rows = [
       row({ name: "Healthy" }),
       row({ name: "Tripped", circuit_open: true, consecutive_failures: 7 }),
@@ -62,7 +48,7 @@ Deno.test("GET success returns summary + sources with 60s cache", async () => {
       row({ name: "Inactive", is_active: false }),
     ];
     const calls: string[] = [];
-    globalThis.fetch = mockFetch(rows, calls);
+    setFetchImpl(mockFetch(rows, calls));
 
     const req = new Request("http://localhost/api-source-health");
     const res = await handler(req);
@@ -84,76 +70,53 @@ Deno.test("GET success returns summary + sources with 60s cache", async () => {
     assertEquals("database" in body, false);
     assertEquals(calls.length, 1);
     assertEquals(calls[0].includes("/rpc/"), false);
-  } finally {
-    globalThis.fetch = origFetch;
-    restoreEnv(origUrl, origKey);
-  }
+  }, SERVICE_ENV_NAMES);
 });
 
 Deno.test("serves second request from cache", async () => {
   clearCache();
-  const origUrl = Deno.env.get("SUPABASE_URL");
-  const origKey = Deno.env.get("SUPABASE_SERVICE_ROLE_KEY");
-  const origFetch = globalThis.fetch;
-  try {
-    setupEnv();
+  await withSupabaseEnv(async () => {
     let fetchCount = 0;
-    globalThis.fetch = () => {
+    setFetchImpl(() => {
       fetchCount++;
       return Promise.resolve(
         new Response(JSON.stringify([row()]), { status: 200 }),
       );
-    };
+    });
     const req = new Request("http://localhost/api-source-health");
     await handler(req);
     assertEquals(fetchCount, 1);
     await handler(req);
     assertEquals(fetchCount, 1); // cache hit
-  } finally {
-    globalThis.fetch = origFetch;
-    restoreEnv(origUrl, origKey);
-  }
+  }, SERVICE_ENV_NAMES);
 });
 
 Deno.test("authenticates upstream with service-role key", async () => {
   clearCache();
-  const origUrl = Deno.env.get("SUPABASE_URL");
-  const origKey = Deno.env.get("SUPABASE_SERVICE_ROLE_KEY");
-  const origFetch = globalThis.fetch;
-  let capturedHeaders: Headers | undefined;
-  try {
-    setupEnv();
-    globalThis.fetch = (input: string | URL | Request, init?: RequestInit) => {
+  await withSupabaseEnv(async () => {
+    let capturedHeaders: Headers | undefined;
+    setFetchImpl((input: string | URL | Request, init?: RequestInit) => {
       if (init?.headers) capturedHeaders = new Headers(init.headers as HeadersInit);
       else if (input instanceof Request) capturedHeaders = input.headers;
       return Promise.resolve(new Response("[]", { status: 200 }));
-    };
+    });
     await handler(new Request("http://localhost/api-source-health"));
     assertEquals(capturedHeaders?.get("apikey"), "test-service-key");
     assertEquals(
       capturedHeaders?.get("Authorization"),
       "Bearer test-service-key",
     );
-  } finally {
-    globalThis.fetch = origFetch;
-    restoreEnv(origUrl, origKey);
-  }
+  }, SERVICE_ENV_NAMES);
 });
 
 Deno.test("returns 500 when service-role key missing", async () => {
-  clearCache();
-  const origUrl = Deno.env.get("SUPABASE_URL");
-  const origKey = Deno.env.get("SUPABASE_SERVICE_ROLE_KEY");
-  try {
-    Deno.env.set("SUPABASE_URL", "https://test.supabase.co");
+  await withSupabaseEnv(async () => {
     Deno.env.delete("SUPABASE_SERVICE_ROLE_KEY");
     const res = await handler(new Request("http://localhost/api-source-health"));
     assertEquals(res.status, 500);
     const body = await res.json();
     assertEquals(body.error, "Service configuration missing");
-  } finally {
-    restoreEnv(origUrl, origKey);
-  }
+  }, SERVICE_ENV_NAMES);
 });
 
 Deno.test("non-GET returns 405", async () => {
@@ -183,27 +146,16 @@ Deno.test("oversized request URI returns 414", async () => {
 
 Deno.test("upstream failure returns 500", async () => {
   clearCache();
-  const origUrl = Deno.env.get("SUPABASE_URL");
-  const origKey = Deno.env.get("SUPABASE_SERVICE_ROLE_KEY");
-  const origFetch = globalThis.fetch;
-  try {
-    setupEnv();
-    globalThis.fetch = () => Promise.reject(new Error("network error"));
+  await withSupabaseEnv(async () => {
+    setFetchImpl(() => Promise.reject(new Error("network error")));
     const res = await handler(new Request("http://localhost/api-source-health"));
     assertEquals(res.status, 500);
-  } finally {
-    globalThis.fetch = origFetch;
-    restoreEnv(origUrl, origKey);
-  }
+  }, SERVICE_ENV_NAMES);
 });
 
 Deno.test("non-200 upstream does not echo the service-role error body", async () => {
   clearCache();
-  const origUrl = Deno.env.get("SUPABASE_URL");
-  const origKey = Deno.env.get("SUPABASE_SERVICE_ROLE_KEY");
-  const origFetch = globalThis.fetch;
-  try {
-    setupEnv();
+  await withSupabaseEnv(async () => {
     // source_health is queried as service_role; a malformed client param makes
     // PostgREST return a 400 with a revealing SQL error body. That body must NOT
     // reach the anonymous caller — it would disclose internals anon can't read.
@@ -211,7 +163,7 @@ Deno.test("non-200 upstream does not echo the service-role error body", async ()
       code: "22P02",
       message: "invalid input syntax for type uuid: notauuid",
     });
-    globalThis.fetch = () => Promise.resolve(new Response(leak, { status: 400 }));
+    setFetchImpl(() => Promise.resolve(new Response(leak, { status: 400 })));
     const res = await handler(
       new Request("http://localhost/api-source-health?id=notauuid"),
     );
@@ -220,20 +172,13 @@ Deno.test("non-200 upstream does not echo the service-role error body", async ()
     assertEquals(text.includes("22P02"), false);
     assertEquals(text.includes("invalid input syntax"), false);
     assertEquals(JSON.parse(text).error, "upstream error");
-  } finally {
-    globalThis.fetch = origFetch;
-    restoreEnv(origUrl, origKey);
-  }
+  }, SERVICE_ENV_NAMES);
 });
 
 Deno.test("empty source list yields zero summary", async () => {
   clearCache();
-  const origUrl = Deno.env.get("SUPABASE_URL");
-  const origKey = Deno.env.get("SUPABASE_SERVICE_ROLE_KEY");
-  const origFetch = globalThis.fetch;
-  try {
-    setupEnv();
-    globalThis.fetch = mockFetch([]);
+  await withSupabaseEnv(async () => {
+    setFetchImpl(mockFetch([]));
     const res = await handler(new Request("http://localhost/api-source-health"));
     assertEquals(res.status, 200);
     const body = await res.json();
@@ -242,10 +187,7 @@ Deno.test("empty source list yields zero summary", async () => {
     assertEquals(body.summary.stale_count, 0);
     assertEquals(body.summary.latest_successful_fetch_at, null);
     assertEquals(body.summary.fetch_age_minutes, null);
-  } finally {
-    globalThis.fetch = origFetch;
-    restoreEnv(origUrl, origKey);
-  }
+  }, SERVICE_ENV_NAMES);
 });
 
 // --- summarize ---
@@ -288,14 +230,10 @@ Deno.test("summarize clamps a small forward clock skew to a zero age", () => {
 
 Deno.test("partial (206) fleet view is refused, not summarised, and not cached", async () => {
   clearCache();
-  const origUrl = Deno.env.get("SUPABASE_URL");
-  const origKey = Deno.env.get("SUPABASE_SERVICE_ROLE_KEY");
-  const origFetch = globalThis.fetch;
-  let healthCalls = 0;
-  try {
-    setupEnv();
+  await withSupabaseEnv(async () => {
+    let healthCalls = 0;
     const rows = [row({ name: "One" }), row({ name: "Two" })];
-    globalThis.fetch = () => {
+    setFetchImpl(() => {
       healthCalls++;
       // PostgREST truncated the rows. Summarising a subset would undercount
       // every field and the watchdog would read it as a healthy fleet.
@@ -305,7 +243,7 @@ Deno.test("partial (206) fleet view is refused, not summarised, and not cached",
           headers: { "Content-Range": "0-1/500" },
         }),
       );
-    };
+    });
 
     const res = await handler(new Request("http://localhost/api-source-health"));
     assertEquals(res.status, 206);
@@ -319,11 +257,7 @@ Deno.test("partial (206) fleet view is refused, not summarised, and not cached",
     const res2 = await handler(new Request("http://localhost/api-source-health"));
     assertEquals(res2.status, 206);
     assertEquals(healthCalls, 2);
-  } finally {
-    globalThis.fetch = origFetch;
-    restoreEnv(origUrl, origKey);
-    clearCache();
-  }
+  }, SERVICE_ENV_NAMES);
 });
 
 // The endpoint queries as service_role and caches per canonical query string.
@@ -332,13 +266,9 @@ Deno.test("partial (206) fleet view is refused, not summarised, and not cached",
 // the request then collapses onto the cached unfiltered view.
 Deno.test("multi-row filters are dropped and served from the unfiltered cache entry", async () => {
   clearCache();
-  const origUrl = Deno.env.get("SUPABASE_URL");
-  const origKey = Deno.env.get("SUPABASE_SERVICE_ROLE_KEY");
-  const origFetch = globalThis.fetch;
-  try {
-    setupEnv();
+  await withSupabaseEnv(async () => {
     const calls: string[] = [];
-    globalThis.fetch = mockFetch([row()], calls);
+    setFetchImpl(mockFetch([row()], calls));
     const id = crypto.randomUUID();
     for (
       const [param, value] of [
@@ -357,19 +287,11 @@ Deno.test("multi-row filters are dropped and served from the unfiltered cache en
     assertEquals(calls.length, 1);
     const q = new URL(calls[0]).searchParams;
     assertEquals(q.has("id") || q.has("slug") || q.has("is_active"), false);
-  } finally {
-    globalThis.fetch = origFetch;
-    restoreEnv(origUrl, origKey);
-    clearCache();
-  }
+  }, SERVICE_ENV_NAMES);
 });
 
 Deno.test("single eq. filters still reach upstream", async () => {
-  const origUrl = Deno.env.get("SUPABASE_URL");
-  const origKey = Deno.env.get("SUPABASE_SERVICE_ROLE_KEY");
-  const origFetch = globalThis.fetch;
-  try {
-    setupEnv();
+  await withSupabaseEnv(async () => {
     const id = crypto.randomUUID();
     for (
       const [param, value] of [
@@ -380,13 +302,9 @@ Deno.test("single eq. filters still reach upstream", async () => {
     ) {
       clearCache();
       const calls: string[] = [];
-      globalThis.fetch = mockFetch([row()], calls);
+      setFetchImpl(mockFetch([row()], calls));
       await handler(new Request(`http://localhost/api-source-health?${param}=${value}`));
       assertEquals(new URL(calls[0]).searchParams.get(param), value);
     }
-  } finally {
-    globalThis.fetch = origFetch;
-    restoreEnv(origUrl, origKey);
-    clearCache();
-  }
+  }, SERVICE_ENV_NAMES);
 });
