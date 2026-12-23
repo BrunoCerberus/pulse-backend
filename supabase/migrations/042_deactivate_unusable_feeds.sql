@@ -22,7 +22,7 @@
 -- The reset of consecutive_failures / circuit_open_until mirrors migration
 -- 041: these rows are deactivated here, and 041 already ran before them, so
 -- without it they would keep a frozen counter that would not start clean on
--- reactivation.
+-- reactivation. The etag/last_modified clear matches 041 too.
 
 DO $$
 DECLARE
@@ -34,6 +34,8 @@ BEGIN
             is_active            = false,
             consecutive_failures = 0,
             circuit_open_until   = NULL,
+            etag                 = NULL,
+            last_modified        = NULL,
             updated_at           = NOW()
         WHERE s.slug IN ('ted-en-espanol', 'startalk', 'science-vs', 'bill-simmons')
           AND s.is_active = true

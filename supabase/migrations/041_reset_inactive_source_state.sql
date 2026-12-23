@@ -16,9 +16,15 @@
 -- nothing observes the change, and a reactivation begins from a clean state.
 -- Active sources are untouched.
 
+-- Validators are cleared too: the worker replays them on every fetch, so a
+-- reactivated source must start from a full fetch. A retained ETag could make
+-- the server answer 304, which is logged as a zero-article success until the
+-- publisher changes the feed.
 UPDATE public.sources
 SET
     consecutive_failures = 0,
     circuit_open_until   = NULL,
+    etag                 = NULL,
+    last_modified        = NULL,
     updated_at           = NOW()
 WHERE is_active = false;
