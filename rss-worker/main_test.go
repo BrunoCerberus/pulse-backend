@@ -583,6 +583,12 @@ type mockStore struct {
 	fetchStateBudget time.Duration
 	updateLogBudget  time.Duration
 
+	// deadline fields record the context deadline at each bookkeeping call, so
+	// tests can assert each persist write got its own budget instead of sharing
+	// one.
+	fetchStateDeadline time.Time
+	updateLogDeadline  time.Time
+
 	// insertEntered/insertProceed gate InsertArticles so a test can cancel
 	// the run context while an insert is in flight; insertCtxErr records
 	// ctx.Err() observed once the gate releases.
@@ -611,6 +617,7 @@ func (m *mockStore) BatchUpdateSourceFetchState(ctx context.Context, updates []d
 	m.fetchStateCtxErr = ctx.Err()
 	if d, ok := ctx.Deadline(); ok {
 		m.fetchStateBudget = time.Until(d)
+		m.fetchStateDeadline = d
 	}
 	m.fetchStateUpdates = append(m.fetchStateUpdates, updates...)
 	return m.updateSourcesErr
@@ -624,6 +631,7 @@ func (m *mockStore) UpdateFetchLog(ctx context.Context, log *models.FetchLog) er
 	m.updateLogCtxErr = ctx.Err()
 	if d, ok := ctx.Deadline(); ok {
 		m.updateLogBudget = time.Until(d)
+		m.updateLogDeadline = d
 	}
 	return m.updateLogErr
 }
@@ -919,6 +927,12 @@ func TestRunFetch_PersistsStateAfterCancellation(t *testing.T) {
 	}
 	if db.updateLogBudget <= 30*time.Second {
 		t.Errorf("UpdateFetchLog budget = %v, want > 30s", db.updateLogBudget)
+	}
+	// Each persist write must get its own budget: the UpdateFetchLog deadline
+	// must be later than the BatchUpdateSourceFetchState one, so a hung source-
+	// state request cannot consume the deadline meant for the fetch log.
+	if !db.updateLogDeadline.After(db.fetchStateDeadline) {
+		t.Errorf("UpdateFetchLog deadline %v is not later than BatchUpdateSourceFetchState deadline %v; the writes must not share one budget", db.updateLogDeadline, db.fetchStateDeadline)
 	}
 	if len(db.fetchStateUpdates) != 1 {
 		t.Errorf("fetchStateUpdates = %d, want 1", len(db.fetchStateUpdates))
