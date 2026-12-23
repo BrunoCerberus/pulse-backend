@@ -265,6 +265,17 @@ entries. SECURITY DEFINER.
 
 **Granted to:** `service_role` only.
 
+### stamp_backfill_cooldown(url_hashes TEXT[], kind TEXT)
+
+Stamps `*_last_attempt_at` (the retry cooldown the backfill candidate query
+filters on) WITHOUT incrementing the attempt counter (migration 040). Used for
+transient backfill failures (5xx/429/timeout/stall): the article is retried
+after the cooldown without burning its retry budget, so a publisher that always
+fails cannot fill every LIMIT-bounded candidate batch. Rejects arrays > 10000
+entries. SECURITY DEFINER.
+
+**Granted to:** `service_role` only.
+
 ### batch_update_source_fetch_state(updates JSONB)
 
 Persists per-source `etag`, `last_modified`, `consecutive_failures`,

@@ -270,8 +270,11 @@ rather than line numbers so this stays accurate as code moves.
 - **C-CLAMP** — `clampPublishedDate` bounds `published_at` to `[now-10y, now+1h]`.
 - **C-RATELIMIT** - `RateLimitingTransport` applies a per-host token bucket
   (default 2 rps / burst 5) to all user-content clients. One bucket per host
-  is **shared** across the feed, og:image, and content fetchers, so the three
-  paths cannot multiply the request rate against a single publisher.
+  **per fetch type** (feed, og:image, content): each fetcher builds its own
+  limiter, so a slow queue for one type (e.g. og:image waiting on a publisher)
+  never delays feed or content requests on the same host, and the bounded
+  og:image client timeout is not consumed waiting for a token. The per-type
+  budgets together still bound the total request rate against a single publisher.
 - **C-CIRCUIT** — per-source circuit breaker (`consecutive_failures`,
   `circuit_open_until`, exponential backoff capped at 24 h); open-circuit sources
   are excluded at the DB query layer.
@@ -293,10 +296,11 @@ rather than line numbers so this stays accurate as code moves.
   never the size.
 - **C-DEFINER** — every `SECURITY DEFINER` function pins `SET search_path = ''`
   with fully-qualified references (migration 027).
-- **C-CALLERGATE** — all seven SECURITY DEFINER write functions (the five from
-  027/033 plus `prune_old_image_urls` / `prune_old_content` from 031/032) check
+- **C-CALLERGATE** - all eight SECURITY DEFINER write functions (the five from
+  027/033, the `prune_old_image_urls` / `prune_old_content` pair from 031/032,
+  and `stamp_backfill_cooldown` from 040) check
   `request.jwt.claims->>'role'` for `service_role` (or a direct `postgres`
-  session) — defence in depth behind the GRANT boundary.
+  session) - defence in depth behind the GRANT boundary.
 - **C-SEARCHCAP** - `search_articles` rejects NULL, empty, and >200-char queries,
   runs under `statement_timeout = '3s'` with an explicit projection, and clamps
   `result_offset` to `[0, 10000]` (migration 039; offsets past the cap yield an
@@ -304,7 +308,8 @@ rather than line numbers so this stays accurate as code moves.
   `parseOffset` and answers past-cap offsets with the same empty page without a
   DB round-trip. Whitespace trimming (and the whitespace-only rejection) happens
   one layer up, in the `api-search` Edge Function.
-- **C-BATCHCAP** — `bump_backfill_attempts` rejects arrays over 10K entries.
+- **C-BATCHCAP** - `bump_backfill_attempts` and `stamp_backfill_cooldown` reject
+  arrays over 10K entries.
 - **C-WRITEREVOKE** — `articles`/`sources`/`categories` carry a table-level
   `INSERT/UPDATE/DELETE/TRUNCATE` REVOKE (migrations 035 + 037) so the GRANT
   boundary, not just RLS, blocks anon/authenticated writes. `TRUNCATE` is

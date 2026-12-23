@@ -31,6 +31,11 @@ import (
 const (
 	maxRetries    = 3
 	retryBaseWait = 500 * time.Millisecond
+
+	// requestTimeout bounds a single bookkeeping request. It must exceed the
+	// HTTP client's own timeout (30s) so a hung request can time out and be
+	// retried instead of the context expiring at the same instant.
+	requestTimeout = 60 * time.Second
 )
 
 // jsonMarshal is json.Marshal indirected through a package variable so tests
@@ -106,6 +111,11 @@ const BatchSize = 50
 // InsertArticles inserts multiple articles in batches via POST with JSON arrays.
 // Uses PostgREST's on_conflict=url_hash with ignore-duplicates to handle deduplication.
 // After inserting, batch-updates image_url for any articles where og:image differs from thumbnail.
+//
+// Each batch (and the trailing image update) is a separate request with its own
+// detached, bounded context: inserts are bookkeeping writes that must survive a
+// cancelled run context, and one slow batch must not consume the deadline for
+// the rest. Inserts are deduped by url_hash, so re-running is safe.
 func (c *Client) InsertArticles(ctx context.Context, articles []*models.Article) (inserted int, skipped int, err error) {
 	if len(articles) == 0 {
 		return 0, 0, nil
@@ -127,7 +137,9 @@ func (c *Client) InsertArticles(ctx context.Context, articles []*models.Article)
 		}
 		batch := articles[i:end]
 
-		hashes, batchErr := c.insertArticleBatch(ctx, batch)
+		batchCtx, cancelBatch := detachContext(ctx)
+		hashes, batchErr := c.insertArticleBatch(batchCtx, batch)
+		cancelBatch()
 		if batchErr != nil {
 			logger.Errorf("[DB] Error inserting batch of %d articles: %v", len(batch), batchErr)
 			batchErrors = append(batchErrors, fmt.Errorf("batch %d-%d: %w", i, end, batchErr))
@@ -158,7 +170,9 @@ func (c *Client) InsertArticles(ctx context.Context, articles []*models.Article)
 	}
 
 	if len(imageUpdates) > 0 {
-		if updateErr := c.BatchUpdateArticleImages(ctx, imageUpdates); updateErr != nil {
+		updateCtx, cancelUpdate := detachContext(ctx)
+		defer cancelUpdate()
+		if updateErr := c.BatchUpdateArticleImages(updateCtx, imageUpdates); updateErr != nil {
 			logger.Warnf("[DB] Failed to batch-update images: %v", updateErr)
 		}
 	}
@@ -276,7 +290,7 @@ func (c *Client) UpdateFetchLog(ctx context.Context, log *models.FetchLog) error
 // CleanupOldArticles removes articles older than the specified days
 func (c *Client) CleanupOldArticles(ctx context.Context, daysToKeep int) (int, error) {
 	var count int
-	err := c.callRPC(ctx, "cleanup_old_articles", map[string]int{"days_to_keep": daysToKeep},
+	err := c.callRPCNoRetry(ctx, "cleanup_old_articles", map[string]int{"days_to_keep": daysToKeep},
 		"failed to cleanup articles", okStatus(http.StatusOK), &count)
 	return count, err
 }
@@ -369,6 +383,14 @@ func sleepCtx(ctx context.Context, d time.Duration) bool {
 	}
 }
 
+// detachContext returns a context detached from cancellation, bounded by
+// requestTimeout. Bookkeeping writes (article inserts and their batch updates)
+// must survive a cancelled run context; each request gets its own budget so one
+// hung request cannot consume the deadline for the rest of the write.
+func detachContext(ctx context.Context) (context.Context, context.CancelFunc) {
+	return context.WithTimeout(context.WithoutCancel(ctx), requestTimeout)
+}
+
 // okStatus returns a predicate accepting exactly the given status codes.
 func okStatus(codes ...int) []int {
 	return codes
@@ -424,6 +446,18 @@ func (c *Client) callRPC(ctx context.Context, name string, payload any, desc str
 	return c.call(ctx, http.MethodPost, c.baseURL+"/rpc/"+name, data, desc, expected, nil, target)
 }
 
+// callRPCNoRetry POSTs a JSON payload to a Supabase RPC function with exactly
+// one HTTP request. Use it for RPCs that may take minutes server-side (the
+// cleanup/prune batch loops) where a client-side retry would re-enter a query
+// whose first attempt is still running.
+func (c *Client) callRPCNoRetry(ctx context.Context, name string, payload any, desc string, expected []int, target any) error {
+	data, err := jsonMarshal(payload)
+	if err != nil {
+		return fmt.Errorf("%s: %w", desc, err)
+	}
+	return c.callNoRetry(ctx, http.MethodPost, c.baseURL+"/rpc/"+name, data, desc, expected, nil, target)
+}
+
 // CleanupOldImageURLs nulls image_url + thumbnail_url on articles older than
 // daysToKeep via the prune_old_image_urls RPC (migration 031). Returns the
 // total row count touched across all batches.
@@ -433,7 +467,7 @@ func (c *Client) callRPC(ctx context.Context, name string, payload any, desc str
 // 7-day cleanup_old_articles cycle, not on this RPC call.
 func (c *Client) CleanupOldImageURLs(ctx context.Context, daysToKeep int) (int, error) {
 	var count int
-	err := c.callRPC(ctx, "prune_old_image_urls", map[string]int{"days_to_keep": daysToKeep},
+	err := c.callRPCNoRetry(ctx, "prune_old_image_urls", map[string]int{"days_to_keep": daysToKeep},
 		"failed to prune image URLs", okStatus(http.StatusOK), &count)
 	return count, err
 }
@@ -448,7 +482,7 @@ func (c *Client) CleanupOldImageURLs(ctx context.Context, daysToKeep int) (int, 
 // it in production.
 func (c *Client) CleanupOldContent(ctx context.Context, daysToKeep int) (int, error) {
 	var count int
-	err := c.callRPC(ctx, "prune_old_content", map[string]int{"days_to_keep": daysToKeep},
+	err := c.callRPCNoRetry(ctx, "prune_old_content", map[string]int{"days_to_keep": daysToKeep},
 		"failed to prune content", okStatus(http.StatusOK), &count)
 	return count, err
 }
@@ -593,6 +627,22 @@ func (c *Client) BumpBackfillAttempts(ctx context.Context, urlHashes []string, k
 	}
 	return c.callRPC(ctx, "bump_backfill_attempts", map[string]interface{}{"url_hashes": urlHashes, "kind": kind},
 		"bump backfill attempts failed", okStatus(http.StatusOK), nil)
+}
+
+// StampBackfillCooldown stamps last_attempt_at (the retry cooldown) for the
+// given url_hashes WITHOUT incrementing the attempt counter, via the
+// stamp_backfill_cooldown RPC (migration 040). kind selects which column pair
+// is updated: "image" or "content".
+//
+// Call this for articles whose fetch failed transiently (5xx/429/timeout): they
+// should not burn an attempt, but they must still advance the cooldown so a
+// persistently failing publisher stops filling the candidate query.
+func (c *Client) StampBackfillCooldown(ctx context.Context, urlHashes []string, kind string) error {
+	if len(urlHashes) == 0 {
+		return nil
+	}
+	return c.callRPC(ctx, "stamp_backfill_cooldown", map[string]interface{}{"url_hashes": urlHashes, "kind": kind},
+		"stamp backfill cooldown failed", okStatus(http.StatusOK), nil)
 }
 
 // ContentUpdate holds a url_hash and content pair for batch content updates.

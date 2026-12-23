@@ -158,8 +158,8 @@ func TestProcessOGImageBackfill_ExtractError(t *testing.T) {
 
 	result := processOGImageBackfill(context.Background(), ogExtractor, article, queue)
 
-	if result != backfillRetryLater {
-		t.Errorf("expected backfillRetryLater (500 is transient), got %v", result)
+	if result != backfillCooldown {
+		t.Errorf("expected backfillCooldown (500 is transient), got %v", result)
 	}
 	if len(*queued) != 0 {
 		t.Errorf("expected no updates queued, got %+v", *queued)
@@ -274,8 +274,8 @@ func TestProcessContentBackfill_ExtractError(t *testing.T) {
 
 	result := processContentBackfill(context.Background(), contentExtractor, article, queue)
 
-	if result != backfillRetryLater {
-		t.Errorf("expected backfillRetryLater (500 is transient), got %v", result)
+	if result != backfillCooldown {
+		t.Errorf("expected backfillCooldown (500 is transient), got %v", result)
 	}
 	if len(*queued) != 0 {
 		t.Errorf("expected no updates queued on extract error, got %+v", *queued)
@@ -545,10 +545,16 @@ type mockStore struct {
 	batchContentErr    error
 	bumpErr            error
 
-	// bumped captures calls to BumpBackfillAttempts keyed by kind — tests
+	// bumped captures calls to BumpBackfillAttempts keyed by kind - tests
 	// assert we recorded the attempted url_hashes for failed articles.
 	bumpedImage   []string
 	bumpedContent []string
+
+	// cooled captures calls to StampBackfillCooldown keyed by kind: transient
+	// failures get a cooldown stamp without an attempt charge.
+	cooledImage   []string
+	cooledContent []string
+	stampErr      error
 
 	// batchedImages captures every ImageUpdate seen by BatchUpdateArticleImages
 	// across all flush batches so tests can verify the backfill writes hit the
@@ -570,6 +576,12 @@ type mockStore struct {
 	bumpCtxErr         error
 	flushImageCtxErr   error
 	flushContentCtxErr error
+
+	// budget fields record the remaining deadline at each bookkeeping call, so
+	// tests can assert each request got a budget longer than the client's 30s
+	// timeout (so a hung request can be retried).
+	fetchStateBudget time.Duration
+	updateLogBudget  time.Duration
 
 	// insertEntered/insertProceed gate InsertArticles so a test can cancel
 	// the run context while an insert is in flight; insertCtxErr records
@@ -597,6 +609,9 @@ func (m *mockStore) InsertArticles(ctx context.Context, articles []*models.Artic
 
 func (m *mockStore) BatchUpdateSourceFetchState(ctx context.Context, updates []database.SourceFetchState) error {
 	m.fetchStateCtxErr = ctx.Err()
+	if d, ok := ctx.Deadline(); ok {
+		m.fetchStateBudget = time.Until(d)
+	}
 	m.fetchStateUpdates = append(m.fetchStateUpdates, updates...)
 	return m.updateSourcesErr
 }
@@ -607,6 +622,9 @@ func (m *mockStore) CreateFetchLog(_ context.Context) (*models.FetchLog, error) 
 
 func (m *mockStore) UpdateFetchLog(ctx context.Context, log *models.FetchLog) error {
 	m.updateLogCtxErr = ctx.Err()
+	if d, ok := ctx.Deadline(); ok {
+		m.updateLogBudget = time.Until(d)
+	}
 	return m.updateLogErr
 }
 
@@ -655,6 +673,16 @@ func (m *mockStore) BumpBackfillAttempts(ctx context.Context, urlHashes []string
 		m.bumpedContent = append(m.bumpedContent, urlHashes...)
 	}
 	return m.bumpErr
+}
+
+func (m *mockStore) StampBackfillCooldown(_ context.Context, urlHashes []string, kind string) error {
+	switch kind {
+	case "image":
+		m.cooledImage = append(m.cooledImage, urlHashes...)
+	case "content":
+		m.cooledContent = append(m.cooledContent, urlHashes...)
+	}
+	return m.stampErr
 }
 
 // --- runCleanup tests ---
@@ -882,6 +910,15 @@ func TestRunFetch_PersistsStateAfterCancellation(t *testing.T) {
 	}
 	if db.updateLogCtxErr != nil {
 		t.Errorf("UpdateFetchLog called with cancelled ctx: %v", db.updateLogCtxErr)
+	}
+	// Each persist write must get its own budget longer than the 30s HTTP
+	// client timeout, so a hung request can be retried instead of the
+	// deadline expiring with it.
+	if db.fetchStateBudget <= 30*time.Second {
+		t.Errorf("BatchUpdateSourceFetchState budget = %v, want > 30s", db.fetchStateBudget)
+	}
+	if db.updateLogBudget <= 30*time.Second {
+		t.Errorf("UpdateFetchLog budget = %v, want > 30s", db.updateLogBudget)
 	}
 	if len(db.fetchStateUpdates) != 1 {
 		t.Errorf("fetchStateUpdates = %d, want 1", len(db.fetchStateUpdates))
@@ -1155,6 +1192,51 @@ func TestRunBackfill_Success(t *testing.T) {
 	// Only "b" failed, so only it should be bumped.
 	if len(bumped) != 1 || bumped[0] != "b" {
 		t.Errorf("bumped = %v, want [b]", bumped)
+	}
+}
+
+// TestRunBackfill_TransientStampsCooldownWithoutCharging covers the
+// migration-040 cooldown path: a transient failure (backfillCooldown) must be
+// stamped for cooldown but NOT charged an attempt, while a permanent failure
+// (backfillNoUpdate) is charged. A publisher that always answers 5xx/429 or
+// stalls therefore advances last_attempt_at (so it stops crowding the
+// LIMIT-bounded candidate query) without retiring after max_attempts.
+func TestRunBackfill_TransientStampsCooldownWithoutCharging(t *testing.T) {
+	var bumped, cooled []string
+	cfg := backfillConfig[string]{
+		name:       "test",
+		kind:       "content",
+		timeout:    5 * time.Second,
+		limit:      10,
+		maxWorkers: 2,
+		fetch: func(_ context.Context, limit, maxAttempts, cooldownHours int) ([]string, error) {
+			return []string{"permanent", "transient"}, nil
+		},
+		process: func(_ context.Context, item string) backfillResult {
+			if item == "permanent" {
+				return backfillNoUpdate
+			}
+			return backfillCooldown
+		},
+		hashOf: func(s string) string { return s },
+		bumpAttempts: func(_ context.Context, hashes []string, kind string) error {
+			bumped = append(bumped, hashes...)
+			return nil
+		},
+		stampCooldown: func(_ context.Context, hashes []string, kind string) error {
+			cooled = append(cooled, hashes...)
+			return nil
+		},
+	}
+
+	if err := runBackfill(context.Background(), cfg); err != nil {
+		t.Fatalf("runBackfill returned error: %v", err)
+	}
+	if len(bumped) != 1 || bumped[0] != "permanent" {
+		t.Errorf("bumped = %v, want [permanent]", bumped)
+	}
+	if len(cooled) != 1 || cooled[0] != "transient" {
+		t.Errorf("cooled = %v, want [transient]", cooled)
 	}
 }
 

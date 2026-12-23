@@ -51,6 +51,25 @@ Deno.test("oversized query (> MAX_QUERY_LEN) returns empty array without upstrea
   });
 });
 
+Deno.test("long non-Latin (Chinese) query returns empty array without 414 or upstream call", async () => {
+  await withSupabaseEnv(async () => {
+    let fetchCalled = false;
+    setFetchImpl((_input: string | URL | Request, _init?: RequestInit) => {
+      fetchCalled = true;
+      return Promise.resolve(new Response("[]", { status: 200 }));
+    });
+    // 500 CJK characters: > 200 runes (over the `q` cap) and > 4096 bytes
+    // (over MAX_QUERY_STRING_LENGTH). The URI-length 414 guard must not fire
+    // here; the documented contract is an empty page.
+    const huge = "新闻".repeat(250);
+    const req = new Request(`http://localhost/api-search?q=${encodeURIComponent(huge)}`);
+    const res = await handler(req);
+    assertEquals(res.status, 200);
+    assertEquals(await res.json(), []);
+    assertEquals(fetchCalled, false);
+  });
+});
+
 Deno.test("limit capped at 100", async () => {
   await withSupabaseEnv(async () => {
     let capturedBody: string | undefined;

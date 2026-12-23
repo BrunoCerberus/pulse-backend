@@ -1445,21 +1445,30 @@ func TestFetchContentForArticle_NoContent(t *testing.T) {
 	}
 }
 
-// TestNew_SharedTransport asserts a Parser's feed, og:image and content
-// clients share one rate-limited transport, so per-host politeness applies
-// across all three fetch types instead of being tripled by separate buckets.
-func TestNew_SharedTransport(t *testing.T) {
+// TestNew_PerFetchTypeTransport asserts each fetch type (feed, og:image,
+// content) gets its OWN rate-limited transport, so per-host politeness is
+// enforced per type instead of one shared bucket queueing all three behind each
+// other.
+func TestNew_PerFetchTypeTransport(t *testing.T) {
 	p := New(RateLimit{RPS: 1, Burst: 1})
 
 	fp, ok := p.fpClient.Transport.(*httputil.RateLimitingTransport)
 	if !ok {
 		t.Fatalf("fpClient.Transport = %T, want *httputil.RateLimitingTransport", p.fpClient.Transport)
 	}
-	if p.ogExtractor.client.Transport != fp {
-		t.Error("ogExtractor client does not share the feed client's transport")
+	if p.ogExtractor.client.Transport == fp {
+		t.Error("ogExtractor shares the feed client's transport; each fetch type needs its own bucket")
 	}
-	if p.contentExtractor.client.Transport != fp {
-		t.Error("contentExtractor client does not share the feed client's transport")
+	if p.contentExtractor.client.Transport == fp {
+		t.Error("contentExtractor shares the feed client's transport; each fetch type needs its own bucket")
+	}
+	if p.ogExtractor.client.Transport == p.contentExtractor.client.Transport {
+		t.Error("ogExtractor and contentExtractor share a transport; each fetch type needs its own bucket")
+	}
+	for _, tr := range []http.RoundTripper{fp, p.ogExtractor.client.Transport, p.contentExtractor.client.Transport} {
+		if _, ok := tr.(*httputil.RateLimitingTransport); !ok {
+			t.Errorf("transport %T is not a RateLimitingTransport", tr)
+		}
 	}
 }
 

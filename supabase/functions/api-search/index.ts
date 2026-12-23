@@ -29,7 +29,7 @@
 import { corsHeaders, handleCors } from "../_shared/cors.ts";
 import { CacheDurations, cacheHeaders } from "../_shared/cache.ts";
 import { jsonError, jsonResponse, methodGuard } from "../_shared/http.ts";
-import { fetchFromRpc, ISO6391_RE, isUpstreamSuccess, tooLong } from "../_shared/supabase-proxy.ts";
+import { fetchFromRpc, ISO6391_RE, isUpstreamSuccess } from "../_shared/supabase-proxy.ts";
 
 export const MAX_QUERY_LEN = 200;
 const DEFAULT_LIMIT = 20;
@@ -76,9 +76,6 @@ export async function handler(req: Request): Promise<Response> {
   const notAllowed = methodGuard(req);
   if (notAllowed) return notAllowed;
 
-  const oversized = tooLong(req, corsHeaders);
-  if (oversized) return oversized;
-
   try {
     const requestUrl = new URL(req.url);
     const query = (requestUrl.searchParams.get("q") || "").trim();
@@ -97,6 +94,12 @@ export async function handler(req: Request): Promise<Response> {
     // Reject empty AND oversized queries with an empty result set - same
     // shape as the iOS app already handles, no error path needed. Offsets
     // past the cap get the same empty page: end of results, never a repeat.
+    //
+    // This endpoint deliberately does NOT call `tooLong`: the 414 guard caps
+    // the whole query string, which would answer oversized *non-Latin* `q`
+    // (multi-byte, so it trips the cap far earlier) with a 414 instead of the
+    // documented empty page. The `q` length cap below already bounds the only
+    // field that reaches the DB.
     if (!query || query.length > MAX_QUERY_LEN || offsetInfo.pastCap) {
       return emptyPage();
     }

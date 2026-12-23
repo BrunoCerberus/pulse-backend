@@ -104,8 +104,11 @@ func (r RateLimit) burst() int {
 }
 
 // newRateLimitTransport builds a rate-limited transport with the SSRF-safe
-// dialer inside. Callers may share one instance across clients so per-host
-// politeness is enforced once, across all of them, instead of tripled.
+// dialer inside. One transport is created per fetch type (feed, og:image,
+// content) so each type keeps its own per-host budget: sharing a single bucket
+// across the three would let a slow og:image queue delay feed and content
+// requests on the same host, and the 10s og:image client timeout would expire
+// waiting for a token.
 func newRateLimitTransport(rl RateLimit) *httputil.RateLimitingTransport {
 	return httputil.NewRateLimitingTransport(nil, rl.rps(), rl.burst())
 }
@@ -147,15 +150,16 @@ func SanitizeContent(s string, maxRunes int) string {
 	return sanitizeText(s, maxRunes)
 }
 
-// New creates a new Parser. The feed, og:image and content clients share one
-// rate-limited transport, so per-host politeness applies across all three
-// fetch types instead of being applied separately by each.
+// New creates a new Parser. Each fetch type (feed, og:image, content) gets its
+// own rate-limited transport, so per-host politeness is enforced per type: a
+// slow queue for one type never delays the others, and the bounded og:image
+// client timeout is not consumed waiting for a token. The three budgets together
+// still cap the total request rate against any single publisher.
 func New(rl RateLimit) *Parser {
-	shared := newRateLimitTransport(rl)
 	return &Parser{
-		fpClient:         newClient(30*time.Second, 5, shared),
-		ogExtractor:      &OGImageExtractor{client: newClient(10*time.Second, 3, shared)},
-		contentExtractor: &ContentExtractor{client: newClient(15*time.Second, 3, shared)},
+		fpClient:         newClient(30*time.Second, 5, newRateLimitTransport(rl)),
+		ogExtractor:      &OGImageExtractor{client: newClient(10*time.Second, 3, newRateLimitTransport(rl))},
+		contentExtractor: &ContentExtractor{client: newClient(15*time.Second, 3, newRateLimitTransport(rl))},
 	}
 }
 

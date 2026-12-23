@@ -123,7 +123,8 @@ DECLARE
         'bump_backfill_attempts',
         'batch_update_source_fetch_state',
         'prune_old_image_urls',
-        'prune_old_content'
+        'prune_old_content',
+        'stamp_backfill_cooldown'
     ];
 BEGIN
     FOREACH fn IN ARRAY expected LOOP
@@ -182,7 +183,8 @@ DECLARE
         'bump_backfill_attempts',
         'batch_update_source_fetch_state',
         'prune_old_image_urls',
-        'prune_old_content'
+        'prune_old_content',
+        'stamp_backfill_cooldown'
     ];
 BEGIN
     FOREACH fn IN ARRAY expected LOOP

@@ -63,8 +63,9 @@ const (
 	// bookkeepingTimeout bounds writes that must survive SIGTERM or a fetch
 	// timeout: source fetch state, the fetch log, backfill attempt bumps, and
 	// queued flushes. Created after collection, so the fetch itself cannot
-	// consume the budget.
-	bookkeepingTimeout = 30 * time.Second
+	// consume the budget. Longer than the HTTP client's own 30s timeout so a
+	// hung request can be retried instead of the deadline expiring with it.
+	bookkeepingTimeout = 60 * time.Second
 )
 
 // runConfig carries the env-derived runtime knobs for the fetch and backfill
@@ -109,6 +110,7 @@ type Store interface {
 	GetArticlesNeedingContent(ctx context.Context, limit, maxAttempts, cooldownHours, maxAgeDays int) ([]database.ArticleForContentBackfill, error)
 	BatchUpdateArticleContent(ctx context.Context, updates []database.ContentUpdate) error
 	BumpBackfillAttempts(ctx context.Context, urlHashes []string, kind string) error
+	StampBackfillCooldown(ctx context.Context, urlHashes []string, kind string) error
 }
 
 // nextCircuitOpenUntil returns the time the circuit should stay open after
@@ -180,7 +182,7 @@ func buildSourceFetchState(source models.Source, result models.FetchResult, now 
 // backfillConfig holds parameters for a generic backfill operation.
 type backfillConfig[T any] struct {
 	name          string
-	kind          string // "image" or "content" — passed to BumpBackfillAttempts
+	kind          string // "image" or "content" - passed to BumpBackfillAttempts
 	timeout       time.Duration
 	limit         int
 	maxAttempts   int
@@ -190,11 +192,16 @@ type backfillConfig[T any] struct {
 	process       func(ctx context.Context, item T) backfillResult
 	hashOf        func(item T) string
 	bumpAttempts  func(ctx context.Context, hashes []string, kind string) error
+	// stampCooldown stamps the retry cooldown for transient failures WITHOUT
+	// charging an attempt (migration 040). nil disables it.
+	stampCooldown func(ctx context.Context, hashes []string, kind string) error
 }
 
 // backfillResult is the per-item outcome of a backfill process step. The
-// attempt counter advances for every outcome except backfillRetryLater, so a
-// transient failure never burns an article's retry budget.
+// attempt counter advances only for backfillNoUpdate: transient failures get
+// a cooldown stamp without charging an attempt (migration 040), so a
+// publisher that always answers 5xx/429 or stalls still advances the cooldown
+// and stops crowding the candidate set.
 type backfillResult int
 
 const (
@@ -204,10 +211,15 @@ const (
 	// permanently unavailable; the attempt counter advances so the item
 	// eventually retires.
 	backfillNoUpdate
-	// backfillRetryLater: the item could not be processed this run (transient
-	// fetch failure, or its source's byte budget is exhausted); no attempt
-	// charged, it stays a candidate for the next run.
+	// backfillRetryLater: the item could not be processed this run because
+	// its source's byte budget is exhausted; no attempt charged and no
+	// cooldown stamped, it stays a candidate for the next run with a fresh
+	// budget.
 	backfillRetryLater
+	// backfillCooldown: the item failed transiently (5xx/429/timeout/stall).
+	// No attempt charged, but last_attempt_at is stamped so the candidate
+	// query honors its cooldown instead of reselecting it immediately.
+	backfillCooldown
 )
 
 // backfillOutcome carries the per-item result out of the worker pool so the
@@ -290,13 +302,19 @@ func runBackfill[T any](baseCtx context.Context, cfg backfillConfig[T]) error {
 
 	var updatedCount, skippedCount int
 	var failedHashes []string
+	var cooldownHashes []string
 	for r := range results {
 		if r.result == backfillUpdated {
 			updatedCount++
 		} else {
 			skippedCount++
-			if r.hash != "" && r.result != backfillRetryLater {
-				failedHashes = append(failedHashes, r.hash)
+			if r.hash != "" {
+				switch r.result {
+				case backfillNoUpdate:
+					failedHashes = append(failedHashes, r.hash)
+				case backfillCooldown:
+					cooldownHashes = append(cooldownHashes, r.hash)
+				}
 			}
 		}
 	}
@@ -309,6 +327,18 @@ func runBackfill[T any](baseCtx context.Context, cfg backfillConfig[T]) error {
 		defer cancelPersist()
 		if err := cfg.bumpAttempts(persistCtx, failedHashes, cfg.kind); err != nil {
 			logger.Warnf("Failed to bump %s backfill attempts: %v", cfg.name, err)
+		}
+	}
+
+	// Stamp the cooldown for transient failures without charging an attempt.
+	// Without this, a publisher that always answers 5xx/429 or stalls never
+	// advances last_attempt_at and stays a permanent candidate (the query is
+	// LIMIT-bounded with no ORDER BY), crowding out every other article.
+	if len(cooldownHashes) > 0 && cfg.stampCooldown != nil {
+		persistCtx, cancelPersist := bookkeepingContext(baseCtx)
+		defer cancelPersist()
+		if err := cfg.stampCooldown(persistCtx, cooldownHashes, cfg.kind); err != nil {
+			logger.Warnf("Failed to stamp %s backfill cooldown: %v", cfg.name, err)
 		}
 	}
 
@@ -489,15 +519,16 @@ func runFetch(baseCtx context.Context, db Store, rssParser *parser.Parser, maxCo
 		fetchStateUpdates = append(fetchStateUpdates, buildSourceFetchState(result.Source, result, now, rc))
 	}
 
-	// Detached, bounded context: these writes must land even if the fetch timed
-	// out or SIGTERM cancelled ctx, otherwise every source's cache validators
-	// and circuit counters are dropped and the fetch log stays "running".
-	persistCtx, cancelPersist := bookkeepingContext(baseCtx)
-	defer cancelPersist()
-
-	// One round-trip to record all per-source state changes.
+	// Detached, bounded contexts: these writes must land even if the fetch
+	// timed out or SIGTERM cancelled ctx, otherwise every source's cache
+	// validators and circuit counters are dropped and the fetch log stays
+	// "running". Each write gets its own budget so one slow or hung request
+	// cannot consume the deadline for the rest.
 	if len(fetchStateUpdates) > 0 {
-		if err := db.BatchUpdateSourceFetchState(persistCtx, fetchStateUpdates); err != nil {
+		stateCtx, cancelState := bookkeepingContext(baseCtx)
+		err := db.BatchUpdateSourceFetchState(stateCtx, fetchStateUpdates)
+		cancelState()
+		if err != nil {
 			logger.Warnf("Failed to batch update source fetch state: %v", err)
 		}
 	}
@@ -517,8 +548,11 @@ func runFetch(baseCtx context.Context, db Store, rssParser *parser.Parser, maxCo
 	}
 
 	if fetchLog.ID != "" {
-		if logErr := db.UpdateFetchLog(persistCtx, fetchLog); logErr != nil {
-			logger.Warnf("Failed to update fetch log: %v", logErr)
+		logCtx, cancelLog := bookkeepingContext(baseCtx)
+		err := db.UpdateFetchLog(logCtx, fetchLog)
+		cancelLog()
+		if err != nil {
+			logger.Warnf("Failed to update fetch log: %v", err)
 		}
 	}
 
@@ -676,8 +710,9 @@ func runOGImageBackfill(ctx context.Context, db Store, imagePruneDays int, rc ru
 		process: func(ctx context.Context, article database.ArticleForBackfill) backfillResult {
 			return processOGImageBackfill(ctx, ogExtractor, article, queue)
 		},
-		hashOf:       func(a database.ArticleForBackfill) string { return a.URLHash },
-		bumpAttempts: db.BumpBackfillAttempts,
+		hashOf:        func(a database.ArticleForBackfill) string { return a.URLHash },
+		bumpAttempts:  db.BumpBackfillAttempts,
+		stampCooldown: db.StampBackfillCooldown,
 	})
 
 	// Flush whatever was queued even if runBackfill errored or was canceled -
@@ -704,7 +739,7 @@ func processOGImageBackfill(ctx context.Context, ogExtractor *parser.OGImageExtr
 	if err != nil {
 		if parser.IsTransient(err) {
 			articleLog.Info("backfill_transient", "err", err.Error())
-			return backfillRetryLater
+			return backfillCooldown
 		}
 		articleLog.Info("backfill_fetch_error", "err", err.Error())
 		return backfillNoUpdate
@@ -821,8 +856,9 @@ func runContentBackfill(ctx context.Context, db Store, contentPruneDays int, rc 
 		process: func(ctx context.Context, article database.ArticleForContentBackfill) backfillResult {
 			return processContentBackfill(ctx, contentExtractor, article, queue)
 		},
-		hashOf:       func(a database.ArticleForContentBackfill) string { return a.URLHash },
-		bumpAttempts: bumpFailures,
+		hashOf:        func(a database.ArticleForContentBackfill) string { return a.URLHash },
+		bumpAttempts:  bumpFailures,
+		stampCooldown: db.StampBackfillCooldown,
 	})
 
 	// Flush whatever was queued even on error/cancel - same rationale as the
@@ -855,7 +891,7 @@ func processContentBackfill(ctx context.Context, contentExtractor *parser.Conten
 	if err != nil {
 		if parser.IsTransient(err) {
 			articleLog.Info("backfill_transient", "err", err.Error())
-			return backfillRetryLater
+			return backfillCooldown
 		}
 		articleLog.Info("backfill_fetch_error", "err", err.Error())
 		return backfillNoUpdate

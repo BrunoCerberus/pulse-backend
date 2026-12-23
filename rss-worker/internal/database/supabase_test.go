@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -341,6 +342,54 @@ func TestInsertArticles_WithOGImageUpdate(t *testing.T) {
 	}
 }
 
+// TestInsertArticles_SurvivesCancelledContext asserts every batch (and the
+// trailing image update) runs on its own detached context, so a cancelled run
+// context cannot discard the whole insert. Before the per-batch detach, the
+// batches would fail immediately with context canceled.
+func TestInsertArticles_SurvivesCancelledContext(t *testing.T) {
+	var requests int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		atomic.AddInt32(&requests, 1)
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusCreated)
+		w.Write([]byte(`[]`))
+	}))
+	defer server.Close()
+
+	client := newTestClient(server)
+	// 120 articles => 3 insert batches + 1 image-update RPC.
+	imageURL := "https://example.com/og.jpg"
+	thumbURL := "https://example.com/thumb.jpg"
+	articles := make([]*models.Article, 120)
+	for i := range articles {
+		h := fmt.Sprintf("hash-%d", i)
+		articles[i] = &models.Article{URLHash: h, ImageURL: &imageURL, ThumbnailURL: &thumbURL}
+	}
+
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	inserted, skipped, err := client.InsertArticles(ctx, articles)
+	if err != nil {
+		t.Fatalf("InsertArticles with cancelled ctx: %v", err)
+	}
+	if inserted != 0 || skipped != 120 {
+		t.Errorf("inserted/skipped = %d/%d, want 0/120", inserted, skipped)
+	}
+	if got := atomic.LoadInt32(&requests); got != 4 {
+		t.Errorf("requests = %d, want 4 (3 batches + image update)", got)
+	}
+}
+
+// TestInsertArticles_PerBatchBudgetExceedsClientTimeout guards the invariant the
+// detached contexts depend on: each request's budget must exceed the HTTP
+// client's own 30s timeout, so a hung request can be retried instead of the
+// context expiring at the same instant.
+func TestInsertArticles_PerBatchBudgetExceedsClientTimeout(t *testing.T) {
+	if requestTimeout <= 30*time.Second {
+		t.Errorf("requestTimeout = %v, must exceed the 30s HTTP client timeout", requestTimeout)
+	}
+}
+
 func TestBatchUpdateArticleImages_Success(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != "POST" {
@@ -581,6 +630,51 @@ func TestCleanupOldContent_MarshalError(t *testing.T) {
 	})
 }
 
+// The three cleanup/prune RPCs run long server-side batch loops. A client-side
+// retry on a transient status would re-enter a query whose first attempt is
+// still running (up to 4 concurrent RPCs observed), so each must issue exactly
+// one request.
+func TestCleanupRPCs_NoRetryOnTransientError(t *testing.T) {
+	cases := []struct {
+		name    string
+		rpcPath string
+		call    func(*Client) error
+	}{
+		{"cleanup_old_articles", "/rpc/cleanup_old_articles", func(c *Client) error {
+			_, err := c.CleanupOldArticles(context.Background(), 30)
+			return err
+		}},
+		{"prune_old_image_urls", "/rpc/prune_old_image_urls", func(c *Client) error {
+			_, err := c.CleanupOldImageURLs(context.Background(), 3)
+			return err
+		}},
+		{"prune_old_content", "/rpc/prune_old_content", func(c *Client) error {
+			_, err := c.CleanupOldContent(context.Background(), 2)
+			return err
+		}},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			var attempts int32
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				atomic.AddInt32(&attempts, 1)
+				w.WriteHeader(http.StatusServiceUnavailable)
+				w.Write([]byte(`{"error": "db unavailable"}`))
+			}))
+			defer server.Close()
+
+			client := newTestClient(server)
+			if err := tc.call(client); err == nil {
+				t.Fatal("expected error for 503 response")
+			}
+			if got := atomic.LoadInt32(&attempts); got != 1 {
+				t.Errorf("attempts = %d, want 1 (no retry)", got)
+			}
+		})
+	}
+}
+
 func TestGetArticlesNeedingOGImage_Success(t *testing.T) {
 	expectedArticles := []ArticleForBackfill{
 		{URLHash: "hash1", URL: "https://example.com/1"},
@@ -741,6 +835,51 @@ func TestBumpBackfillAttempts_Success(t *testing.T) {
 	client := newTestClient(server)
 	if err := client.BumpBackfillAttempts(context.Background(), []string{"h1", "h2"}, "image"); err != nil {
 		t.Fatalf("BumpBackfillAttempts error: %v", err)
+	}
+}
+
+func TestStampBackfillCooldown_Success(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != "POST" {
+			t.Errorf("method = %s, want POST", r.Method)
+		}
+		if !strings.HasSuffix(r.URL.Path, "/rpc/stamp_backfill_cooldown") {
+			t.Errorf("path = %s, want /rpc/stamp_backfill_cooldown", r.URL.Path)
+		}
+
+		body, _ := io.ReadAll(r.Body)
+		var payload map[string]any
+		if err := json.Unmarshal(body, &payload); err != nil {
+			t.Fatalf("decode payload: %v", err)
+		}
+		if payload["kind"] != "content" {
+			t.Errorf("kind = %v, want content", payload["kind"])
+		}
+		hashes, ok := payload["url_hashes"].([]any)
+		if !ok || len(hashes) != 2 {
+			t.Errorf("url_hashes = %v, want 2 elements", payload["url_hashes"])
+		}
+
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte("2"))
+	}))
+	defer server.Close()
+
+	client := newTestClient(server)
+	if err := client.StampBackfillCooldown(context.Background(), []string{"h1", "h2"}, "content"); err != nil {
+		t.Fatalf("StampBackfillCooldown error: %v", err)
+	}
+}
+
+func TestStampBackfillCooldown_EmptyListIsNoop(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		t.Error("server should not be hit for empty list")
+	}))
+	defer server.Close()
+
+	client := newTestClient(server)
+	if err := client.StampBackfillCooldown(context.Background(), nil, "image"); err != nil {
+		t.Fatalf("StampBackfillCooldown error: %v", err)
 	}
 }
 
