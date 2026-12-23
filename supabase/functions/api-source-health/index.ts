@@ -27,10 +27,13 @@
  * }
  * ```
  *
- * `high_failure_count` = sources with consecutive_failures ≥ 3 but circuit
- * not yet open. `stale_count` = active sources with no article in 7 days
- * and circuit still closed. `latest_successful_fetch_at` is the newest
- * `last_fetched_at` among active sources, ignoring values more than
+ * `high_failure_count` = active sources with consecutive_failures ≥ 3 but
+ * circuit not yet open. `stale_count` = active sources with no article in 7
+ * days and circuit still closed. Inactive sources are excluded from both
+ * `circuit_open_count` and `high_failure_count`: the worker never fetches
+ * them, so their frozen failure state says nothing about fleet health.
+ * `latest_successful_fetch_at` is the newest `last_fetched_at` among active
+ * sources, ignoring values more than
  * `FUTURE_SKEW_MS` ahead of now so a skewed clock can't pin
  * `fetch_age_minutes` at 0.
  *
@@ -138,8 +141,11 @@ export function summarize(rows: SourceHealthRow[]): HealthSummary {
         latestSuccessfulFetchMs = fetchedMs;
       }
     }
-    if (r.circuit_open) circuitOpenCount++;
-    if (!r.circuit_open && r.consecutive_failures >= HIGH_FAILURE_THRESHOLD) {
+    // Inactive sources are never fetched: their circuit/failure state is
+    // frozen at whatever it was when they were deactivated, so counting it
+    // would let dead rows inflate the watchdog's failure metrics.
+    if (r.is_active && r.circuit_open) circuitOpenCount++;
+    if (r.is_active && !r.circuit_open && r.consecutive_failures >= HIGH_FAILURE_THRESHOLD) {
       highFailureCount++;
     }
     if (r.is_active && !r.circuit_open) {

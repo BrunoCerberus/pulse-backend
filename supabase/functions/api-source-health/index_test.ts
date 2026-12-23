@@ -209,6 +209,24 @@ Deno.test("summarize counts categories correctly", () => {
   assertEquals(s.fetch_age_minutes, 30);
 });
 
+Deno.test("summarize excludes inactive sources from failure metrics", () => {
+  // Inactive sources are never fetched: their frozen failure state must not
+  // inflate the watchdog's failure counts (see migration 041).
+  const rows = [
+    row({ name: "Active failing", consecutive_failures: 5 }),
+    row({ name: "Inactive failing", is_active: false, consecutive_failures: 14 }),
+    row({
+      name: "Inactive circuit open",
+      is_active: false,
+      circuit_open: true,
+      circuit_open_until: new Date().toISOString(),
+    }),
+  ];
+  const s = summarize(rows as unknown as Parameters<typeof summarize>[0]);
+  assertEquals(s.high_failure_count, 1);
+  assertEquals(s.circuit_open_count, 0);
+});
+
 Deno.test("summarize ignores a last_fetched_at beyond the skew tolerance", () => {
   const real = new Date(Date.now() - 200 * 60 * 1000).toISOString();
   const rows = [
