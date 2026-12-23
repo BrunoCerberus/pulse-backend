@@ -60,6 +60,11 @@ const (
 	contentBackfillTimeout = 60 * time.Minute
 	contentBackfillLimit   = 200
 	contentBackfillWorkers = 3
+	// bookkeepingTimeout bounds writes that must survive SIGTERM or a fetch
+	// timeout: source fetch state, the fetch log, backfill attempt bumps, and
+	// queued flushes. Created after collection, so the fetch itself cannot
+	// consume the budget.
+	bookkeepingTimeout = 30 * time.Second
 )
 
 // runConfig carries the env-derived runtime knobs for the fetch and backfill
@@ -297,9 +302,12 @@ func runBackfill[T any](baseCtx context.Context, cfg backfillConfig[T]) error {
 	}
 
 	// Persist one attempt per failed article so the next run honors the
-	// cooldown and eventually gives up once max_attempts is reached.
+	// cooldown and eventually gives up once max_attempts is reached. Uses a
+	// detached context: a cancelled run's ctx must not discard the bumps.
 	if len(failedHashes) > 0 && cfg.bumpAttempts != nil {
-		if err := cfg.bumpAttempts(ctx, failedHashes, cfg.kind); err != nil {
+		persistCtx, cancelPersist := bookkeepingContext(baseCtx)
+		defer cancelPersist()
+		if err := cfg.bumpAttempts(persistCtx, failedHashes, cfg.kind); err != nil {
 			logger.Warnf("Failed to bump %s backfill attempts: %v", cfg.name, err)
 		}
 	}
@@ -401,7 +409,9 @@ func runFetch(baseCtx context.Context, db Store, rssParser *parser.Parser, maxCo
 	if err != nil {
 		fetchLog.Status = "failed"
 		fetchLog.Errors = append(fetchLog.Errors, fmt.Sprintf("Failed to get sources: %v", err))
-		if logErr := db.UpdateFetchLog(ctx, fetchLog); logErr != nil {
+		persistCtx, cancelPersist := bookkeepingContext(baseCtx)
+		defer cancelPersist()
+		if logErr := db.UpdateFetchLog(persistCtx, fetchLog); logErr != nil {
 			logger.Warnf("Failed to update fetch log: %v", logErr)
 		}
 		return fmt.Errorf("failed to get sources: %w", err)
@@ -479,9 +489,15 @@ func runFetch(baseCtx context.Context, db Store, rssParser *parser.Parser, maxCo
 		fetchStateUpdates = append(fetchStateUpdates, buildSourceFetchState(result.Source, result, now, rc))
 	}
 
+	// Detached, bounded context: these writes must land even if the fetch timed
+	// out or SIGTERM cancelled ctx, otherwise every source's cache validators
+	// and circuit counters are dropped and the fetch log stays "running".
+	persistCtx, cancelPersist := bookkeepingContext(baseCtx)
+	defer cancelPersist()
+
 	// One round-trip to record all per-source state changes.
 	if len(fetchStateUpdates) > 0 {
-		if err := db.BatchUpdateSourceFetchState(ctx, fetchStateUpdates); err != nil {
+		if err := db.BatchUpdateSourceFetchState(persistCtx, fetchStateUpdates); err != nil {
 			logger.Warnf("Failed to batch update source fetch state: %v", err)
 		}
 	}
@@ -501,7 +517,7 @@ func runFetch(baseCtx context.Context, db Store, rssParser *parser.Parser, maxCo
 	}
 
 	if fetchLog.ID != "" {
-		if logErr := db.UpdateFetchLog(ctx, fetchLog); logErr != nil {
+		if logErr := db.UpdateFetchLog(persistCtx, fetchLog); logErr != nil {
 			logger.Warnf("Failed to update fetch log: %v", logErr)
 		}
 	}
@@ -661,8 +677,11 @@ func runOGImageBackfill(ctx context.Context, db Store, imagePruneDays int, rc ru
 	// Flush whatever was queued even if runBackfill errored or was canceled -
 	// partial progress is more valuable than none. Articles whose writes fail
 	// here keep `image_url IS NULL` and resurface in the next run's candidate
-	// set, so there's no risk of permanent loss.
-	if flushErr := flushUpdates(ctx, pending, db.BatchUpdateArticleImages); flushErr != nil {
+	// set, so there's no risk of permanent loss. Uses a detached context so
+	// cancellation cannot discard the queued work.
+	persistCtx, cancelPersist := bookkeepingContext(ctx)
+	defer cancelPersist()
+	if flushErr := flushUpdates(persistCtx, pending, db.BatchUpdateArticleImages); flushErr != nil {
 		logger.Warnf("Failed to flush og:image updates (%d queued): %v", len(pending), flushErr)
 	} else if len(pending) > 0 {
 		logger.Infof("Flushed %d og:image updates", len(pending))
@@ -724,6 +743,14 @@ func flushUpdates[T any](ctx context.Context, updates []T, flush func(context.Co
 		}
 	}
 	return errors.Join(errs...)
+}
+
+// bookkeepingContext detaches a bounded context from cancellation. Writes made
+// with it (source fetch state, the fetch log, backfill attempt bumps, queued
+// flushes) must complete even after SIGTERM or a fetch/backfill timeout, so
+// they cannot inherit the cancelled base context.
+func bookkeepingContext(baseCtx context.Context) (context.Context, context.CancelFunc) {
+	return context.WithTimeout(context.WithoutCancel(baseCtx), bookkeepingTimeout)
 }
 
 // runContentBackfill extracts full article content for articles that are
@@ -791,8 +818,11 @@ func runContentBackfill(ctx context.Context, db Store, contentPruneDays int, rc 
 
 	// Flush whatever was queued even on error/cancel - same rationale as the
 	// image backfill: partial progress beats none, and unflushed articles
-	// resurface in the next run's candidate set naturally.
-	if flushErr := flushUpdates(ctx, pending, db.BatchUpdateArticleContent); flushErr != nil {
+	// resurface in the next run's candidate set naturally. Uses a detached
+	// context so cancellation cannot discard the queued work.
+	persistCtx, cancelPersist := bookkeepingContext(ctx)
+	defer cancelPersist()
+	if flushErr := flushUpdates(persistCtx, pending, db.BatchUpdateArticleContent); flushErr != nil {
 		logger.Warnf("Failed to flush content updates (%d queued): %v", len(pending), flushErr)
 	} else if len(pending) > 0 {
 		logger.Infof("Flushed %d content updates", len(pending))

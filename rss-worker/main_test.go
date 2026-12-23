@@ -11,6 +11,7 @@ import (
 	"os"
 	"os/exec"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -561,6 +562,14 @@ type mockStore struct {
 	// fetchStateUpdates captures the final BatchUpdateSourceFetchState call
 	// so tests can assert per-source circuit/ETag outcomes.
 	fetchStateUpdates []database.SourceFetchState
+
+	// ctxErr fields record ctx.Err() observed at each bookkeeping call, so
+	// tests can assert the detached context survived SIGTERM / fetch timeout.
+	fetchStateCtxErr   error
+	updateLogCtxErr    error
+	bumpCtxErr         error
+	flushImageCtxErr   error
+	flushContentCtxErr error
 }
 
 func (m *mockStore) GetActiveSources(_ context.Context) ([]models.Source, error) {
@@ -574,7 +583,8 @@ func (m *mockStore) InsertArticles(_ context.Context, articles []*models.Article
 	return m.insertResult, m.insertSkipped, m.insertErr
 }
 
-func (m *mockStore) BatchUpdateSourceFetchState(_ context.Context, updates []database.SourceFetchState) error {
+func (m *mockStore) BatchUpdateSourceFetchState(ctx context.Context, updates []database.SourceFetchState) error {
+	m.fetchStateCtxErr = ctx.Err()
 	m.fetchStateUpdates = append(m.fetchStateUpdates, updates...)
 	return m.updateSourcesErr
 }
@@ -583,7 +593,8 @@ func (m *mockStore) CreateFetchLog(_ context.Context) (*models.FetchLog, error) 
 	return m.fetchLog, m.fetchLogErr
 }
 
-func (m *mockStore) UpdateFetchLog(_ context.Context, log *models.FetchLog) error {
+func (m *mockStore) UpdateFetchLog(ctx context.Context, log *models.FetchLog) error {
+	m.updateLogCtxErr = ctx.Err()
 	return m.updateLogErr
 }
 
@@ -607,7 +618,8 @@ func (m *mockStore) GetArticlesNeedingOGImage(_ context.Context, limit, maxAttem
 	return m.ogArticles, m.ogArticlesErr
 }
 
-func (m *mockStore) BatchUpdateArticleImages(_ context.Context, updates []database.ImageUpdate) error {
+func (m *mockStore) BatchUpdateArticleImages(ctx context.Context, updates []database.ImageUpdate) error {
+	m.flushImageCtxErr = ctx.Err()
 	m.batchedImages = append(m.batchedImages, updates...)
 	return m.batchImagesErr
 }
@@ -616,12 +628,14 @@ func (m *mockStore) GetArticlesNeedingContent(_ context.Context, limit, maxAttem
 	return m.contentArticles, m.contentErr
 }
 
-func (m *mockStore) BatchUpdateArticleContent(_ context.Context, updates []database.ContentUpdate) error {
+func (m *mockStore) BatchUpdateArticleContent(ctx context.Context, updates []database.ContentUpdate) error {
+	m.flushContentCtxErr = ctx.Err()
 	m.batchedContent = append(m.batchedContent, updates...)
 	return m.batchContentErr
 }
 
-func (m *mockStore) BumpBackfillAttempts(_ context.Context, urlHashes []string, kind string) error {
+func (m *mockStore) BumpBackfillAttempts(ctx context.Context, urlHashes []string, kind string) error {
+	m.bumpCtxErr = ctx.Err()
 	switch kind {
 	case "image":
 		m.bumpedImage = append(m.bumpedImage, urlHashes...)
@@ -797,6 +811,109 @@ func TestRunFetch_UpdateFetchLogError(t *testing.T) {
 	err := runFetch(context.Background(), db, rssParser, 5, runConfig{})
 	if err != nil {
 		t.Fatalf("runFetch returned error: %v", err)
+	}
+}
+
+// Cancelling the run mid-flight (SIGTERM) must not discard the end-of-run
+// bookkeeping: source fetch state and the fetch log are written with a
+// detached context, so a timed-out or cancelled run still persists them.
+func TestRunFetch_PersistsStateAfterCancellation(t *testing.T) {
+	var serverURL string
+	var once sync.Once
+	started := make(chan struct{})
+	release := make(chan struct{})
+	webServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		once.Do(func() { close(started) })
+		select {
+		case <-release:
+		case <-time.After(2 * time.Second):
+		}
+		rss := fmt.Sprintf(`<?xml version="1.0" encoding="UTF-8"?>
+<rss version="2.0">
+  <channel>
+    <title>Test Feed</title>
+    <item>
+      <title>Test Article</title>
+      <link>%s/article/1</link>
+    </item>
+  </channel>
+</rss>`, serverURL)
+		w.Header().Set("Content-Type", "application/xml")
+		_, _ = w.Write([]byte(rss))
+	}))
+	defer webServer.Close()
+	serverURL = webServer.URL
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	db := &mockStore{
+		sources: []models.Source{
+			{ID: "src-1", Name: "Test Source", FeedURL: webServer.URL + "/feed", Language: "en"},
+		},
+		fetchLog:     &models.FetchLog{ID: "log-1", Status: "running", Errors: []string{}},
+		insertResult: 1,
+	}
+
+	done := make(chan error, 1)
+	go func() { done <- runFetch(ctx, db, parser.New(parser.RateLimit{}), 5, runConfig{}) }()
+
+	<-started
+	cancel() // SIGTERM mid-run
+	close(release)
+
+	if err := <-done; err != nil {
+		t.Fatalf("runFetch returned error: %v", err)
+	}
+	if db.fetchStateCtxErr != nil {
+		t.Errorf("BatchUpdateSourceFetchState called with cancelled ctx: %v", db.fetchStateCtxErr)
+	}
+	if db.updateLogCtxErr != nil {
+		t.Errorf("UpdateFetchLog called with cancelled ctx: %v", db.updateLogCtxErr)
+	}
+	if len(db.fetchStateUpdates) != 1 {
+		t.Errorf("fetchStateUpdates = %d, want 1", len(db.fetchStateUpdates))
+	}
+}
+
+// The early-exit path (GetActiveSources failed) must also write the fetch log
+// with a detached context, so a cancelled run still records "failed".
+func TestRunFetch_EarlyExitPersistsFetchLogAfterCancellation(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+
+	db := &mockStore{
+		sourcesErr: errors.New("db connection failed"),
+		fetchLog:   &models.FetchLog{ID: "log-1", Status: "running", Errors: []string{}},
+	}
+
+	if err := runFetch(ctx, db, parser.New(parser.RateLimit{}), 5, runConfig{}); err == nil {
+		t.Fatal("expected error from runFetch, got nil")
+	}
+	if db.updateLogCtxErr != nil {
+		t.Errorf("UpdateFetchLog called with cancelled ctx: %v", db.updateLogCtxErr)
+	}
+}
+
+// bookkeepingContext must produce a live, bounded context even when the base
+// is already cancelled.
+func TestBookkeepingContext_SurvivesCancellation(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	defer cancel()
+
+	persistCtx, cancelPersist := bookkeepingContext(ctx)
+	defer cancelPersist()
+
+	if err := persistCtx.Err(); err != nil {
+		t.Errorf("persist ctx err = %v, want nil", err)
+	}
+	deadline, ok := persistCtx.Deadline()
+	if !ok {
+		t.Fatal("persist ctx has no deadline")
+	}
+	if d := time.Until(deadline); d <= 0 || d > bookkeepingTimeout {
+		t.Errorf("persist ctx deadline = %v away, want in (0, %v]", d, bookkeepingTimeout)
 	}
 }
 
@@ -1157,6 +1274,42 @@ func TestRunOGImageBackfill_PermanentBumps(t *testing.T) {
 	}
 	if len(db.bumpedImage) != 1 || db.bumpedImage[0] != "hash-1" {
 		t.Errorf("bumped %v, want [hash-1]", db.bumpedImage)
+	}
+}
+
+// Cancelling after the item is queued must not discard the flush: the write
+// goes through a detached context, so the queued image update still lands.
+func TestRunOGImageBackfill_FlushSurvivesCancellation(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	webServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/html")
+		_, _ = w.Write([]byte(`<html><head><meta property="og:image" content="https://cdn.example.com/i.jpg"></head><body></body></html>`))
+		// Cancel after the extractor has had time to parse and queue the
+		// update, so the end-of-run flush must use a detached context.
+		go func() {
+			time.Sleep(200 * time.Millisecond)
+			cancel()
+		}()
+	}))
+	defer webServer.Close()
+
+	db := &mockStore{ogArticles: []database.ArticleForBackfill{
+		{URLHash: "hash-1", URL: webServer.URL},
+	}}
+
+	done := make(chan error, 1)
+	go func() { done <- runOGImageBackfill(ctx, db, 3, runConfig{}) }()
+
+	if err := <-done; err != nil {
+		t.Fatalf("runOGImageBackfill: %v", err)
+	}
+	if db.flushImageCtxErr != nil {
+		t.Errorf("flush called with cancelled ctx: %v", db.flushImageCtxErr)
+	}
+	if len(db.batchedImages) != 1 {
+		t.Errorf("batchedImages = %d, want 1", len(db.batchedImages))
 	}
 }
 
