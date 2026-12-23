@@ -737,6 +737,14 @@ func processOGImageBackfill(ctx context.Context, ogExtractor *parser.OGImageExtr
 
 	ogImage, err := ogExtractor.ExtractOGImage(ctx, article.URL)
 	if err != nil {
+		// The run was cancelled or timed out: defer without stamping a
+		// cooldown, so the next run is not skipped for 24h. Check the run's
+		// context, not the error - a normal per-request timeout still matches
+		// IsTransient and must get the cooldown.
+		if ctx.Err() != nil {
+			articleLog.Info("backfill_run_cancelled", "err", err.Error())
+			return backfillRetryLater
+		}
 		if parser.IsTransient(err) {
 			articleLog.Info("backfill_transient", "err", err.Error())
 			return backfillCooldown
@@ -889,6 +897,14 @@ func processContentBackfill(ctx context.Context, contentExtractor *parser.Conten
 
 	content, err := contentExtractor.ExtractTextContent(ctx, article.URL)
 	if err != nil {
+		// The run was cancelled or timed out: defer without stamping a
+		// cooldown, so the next run is not skipped for 24h. Check the run's
+		// context, not the error - a normal per-request timeout still matches
+		// IsTransient and must get the cooldown.
+		if ctx.Err() != nil {
+			articleLog.Info("backfill_run_cancelled", "err", err.Error())
+			return backfillRetryLater
+		}
 		if parser.IsTransient(err) {
 			articleLog.Info("backfill_transient", "err", err.Error())
 			return backfillCooldown

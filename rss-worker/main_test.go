@@ -166,6 +166,50 @@ func TestProcessOGImageBackfill_ExtractError(t *testing.T) {
 	}
 }
 
+// A run that was cancelled (SIGTERM or timeout) must defer in-progress pages
+// without stamping a cooldown: a 24h cooldown could make the next daily run
+// skip pages that never actually failed.
+func TestProcessOGImageBackfill_CancelledRunDefers(t *testing.T) {
+	webServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusInternalServerError)
+	}))
+	defer webServer.Close()
+
+	ogExtractor := parser.NewOGImageExtractor(parser.RateLimit{})
+	article := database.ArticleForBackfill{
+		URLHash: "hash-1",
+		URL:     webServer.URL,
+	}
+	queue, _ := captureQueue()
+
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel() // SIGTERM before the fetch starts
+
+	if got := processOGImageBackfill(ctx, ogExtractor, article, queue); got != backfillRetryLater {
+		t.Errorf("cancelled run: got %v, want backfillRetryLater", got)
+	}
+}
+
+// A per-request client timeout during a live run is still a transient failure
+// and must get the cooldown - only the run's own cancellation defers.
+func TestProcessOGImageBackfill_ClientTimeoutStillCoolds(t *testing.T) {
+	webServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		time.Sleep(10150 * time.Millisecond) // stall past the 10s client timeout
+	}))
+	defer webServer.Close()
+
+	ogExtractor := parser.NewOGImageExtractor(parser.RateLimit{})
+	article := database.ArticleForBackfill{
+		URLHash: "hash-1",
+		URL:     webServer.URL,
+	}
+	queue, _ := captureQueue()
+
+	if got := processOGImageBackfill(context.Background(), ogExtractor, article, queue); got != backfillCooldown {
+		t.Errorf("client timeout on a live run: got %v, want backfillCooldown", got)
+	}
+}
+
 // --- flushUpdates (image path) tests ---
 
 func TestFlushImageUpdates_BatchesAndCallsRPC(t *testing.T) {
@@ -279,6 +323,50 @@ func TestProcessContentBackfill_ExtractError(t *testing.T) {
 	}
 	if len(*queued) != 0 {
 		t.Errorf("expected no updates queued on extract error, got %+v", *queued)
+	}
+}
+
+// A run that was cancelled (SIGTERM or timeout) must defer in-progress pages
+// without stamping a cooldown: a 24h cooldown could make the next daily run
+// skip pages that never actually failed.
+func TestProcessContentBackfill_CancelledRunDefers(t *testing.T) {
+	webServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusInternalServerError)
+	}))
+	defer webServer.Close()
+
+	contentExtractor := parser.NewContentExtractor(parser.RateLimit{})
+	article := database.ArticleForContentBackfill{
+		URLHash: "hash-1",
+		URL:     webServer.URL,
+	}
+	queue, _ := captureContentQueue()
+
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel() // SIGTERM before the fetch starts
+
+	if got := processContentBackfill(ctx, contentExtractor, article, queue); got != backfillRetryLater {
+		t.Errorf("cancelled run: got %v, want backfillRetryLater", got)
+	}
+}
+
+// A per-request client timeout during a live run is still a transient failure
+// and must get the cooldown - only the run's own cancellation defers.
+func TestProcessContentBackfill_ClientTimeoutStillCoolds(t *testing.T) {
+	webServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		time.Sleep(15150 * time.Millisecond) // stall past the 15s client timeout
+	}))
+	defer webServer.Close()
+
+	contentExtractor := parser.NewContentExtractor(parser.RateLimit{})
+	article := database.ArticleForContentBackfill{
+		URLHash: "hash-1",
+		URL:     webServer.URL,
+	}
+	queue, _ := captureContentQueue()
+
+	if got := processContentBackfill(context.Background(), contentExtractor, article, queue); got != backfillCooldown {
+		t.Errorf("client timeout on a live run: got %v, want backfillCooldown", got)
 	}
 }
 
