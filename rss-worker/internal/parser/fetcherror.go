@@ -27,12 +27,13 @@ func (e *FetchError) Error() string {
 // IsTransient reports whether a fetch error is worth retrying later.
 //
 // Only known-transient failures are retryable: context cancellation/deadline,
-// net timeouts, connection resets, and 5xx/408/429 statuses. Everything else -
-// deterministic policy and parse failures (SSRF blocked by policy, readability
-// limits), TLS/DNS failures, malformed URLs, and unknown errors - is treated as
-// permanent and retires via the backfill attempt counter. Defaulting unknown
-// errors to permanent is deliberate: charging an attempt is recoverable, while
-// retrying a permanently refused URL five times just wastes the budget.
+// net timeouts, connection resets, rate-limiter refusals (ErrRateWait), and
+// 5xx/408/429 statuses. Everything else - deterministic policy and parse
+// failures (SSRF blocked by policy, readability limits), TLS/DNS failures,
+// malformed URLs, and unknown errors - is treated as permanent and retires via
+// the backfill attempt counter. Defaulting unknown errors to permanent is
+// deliberate: charging an attempt is recoverable, while retrying a permanently
+// refused URL five times just wastes the budget.
 //
 // Accepted trade-off: a publisher that always stalls or always answers 5xx/429
 // is retried without an attempt charge, but its cooldown is still stamped
@@ -48,6 +49,12 @@ func IsTransient(err error) bool {
 	// verdict, so check this first.
 	if errors.Is(err, httputil.ErrBlockedByPolicy) {
 		return false
+	}
+	// A rate-limiter refusal means the request was never sent (the wait would
+	// have outlasted the deadline); retry it later instead of charging an
+	// attempt.
+	if errors.Is(err, httputil.ErrRateWait) {
+		return true
 	}
 	// Cancellation/deadline is a shutdown, not a server failure.
 	if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {

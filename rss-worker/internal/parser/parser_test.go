@@ -1553,6 +1553,37 @@ func TestIsTransientClassification(t *testing.T) {
 	}
 }
 
+// TestIsTransient_RateLimitWaitRefusal triggers a real limiter refusal through
+// an http.Client: 0.01 rps with burst 1, so after the first request burns the
+// burst the next token is ~100s away, far beyond the 100ms client timeout. The
+// limiter refuses the wait before any request is sent; that refusal must be
+// classified transient instead of charging an article an attempt.
+func TestIsTransient_RateLimitWaitRefusal(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		fmt.Fprint(w, "ok")
+	}))
+	defer server.Close()
+
+	client := httputil.NewRateLimitedClient(100*time.Millisecond, 0.01, 1, 0)
+
+	resp, err := client.Get(server.URL)
+	if err != nil {
+		t.Fatalf("first request: %v", err)
+	}
+	_ = resp.Body.Close()
+
+	_, err = client.Get(server.URL)
+	if err == nil {
+		t.Fatal("expected the second request to be refused by the limiter")
+	}
+	if !errors.Is(err, httputil.ErrRateWait) {
+		t.Fatalf("error %v does not wrap ErrRateWait", err)
+	}
+	if !IsTransient(err) {
+		t.Errorf("IsTransient(%v) = false, want true", err)
+	}
+}
+
 // timeoutError is a minimal net.Error with Timeout() == true.
 type timeoutError struct{}
 

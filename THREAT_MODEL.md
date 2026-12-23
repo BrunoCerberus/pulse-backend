@@ -275,6 +275,9 @@ rather than line numbers so this stays accurate as code moves.
   never delays feed or content requests on the same host, and the bounded
   og:image client timeout is not consumed waiting for a token. The per-type
   budgets together still bound the total request rate against a single publisher.
+  A wait the request deadline cannot satisfy is refused before any request is
+  sent and surfaces as `ErrRateWait`; the worker classifies it as transient, so
+  no backfill attempt is charged for a request that never left.
 - **C-CIRCUIT** — per-source circuit breaker (`consecutive_failures`,
   `circuit_open_until`, exponential backoff capped at 24 h); open-circuit sources
   are excluded at the DB query layer.

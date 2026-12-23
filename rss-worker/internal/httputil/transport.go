@@ -59,6 +59,11 @@ var SharedTransport = &http.Transport{
 // ErrBlockedByPolicy is returned when an SSRF check refuses to connect.
 var ErrBlockedByPolicy = errors.New("blocked by SSRF policy")
 
+// ErrRateWait is returned (wrapped) when the per-host rate limiter cannot
+// grant a token before the request deadline. The request was never sent, so
+// callers classify it as transient instead of a permanent failure.
+var ErrRateWait = errors.New("rate limit wait refused")
+
 // lookupIP is the IP lookup function used by SafeTransport. Tests can override
 // it to simulate hostile DNS responses.
 var lookupIP = func(ctx context.Context, host string) ([]net.IP, error) {
@@ -293,10 +298,13 @@ func (t *RateLimitingTransport) limiterFor(host string) *rate.Limiter {
 }
 
 // RoundTrip waits for a token against req.URL.Host before delegating to base.
-// Wait honors req.Context() so cancellation short-circuits the wait.
+// Wait honors req.Context() so cancellation short-circuits the wait. A wait the
+// deadline cannot satisfy is returned wrapped in ErrRateWait (with the original
+// limiter error kept for context-error detection), so the request is never sent
+// and callers can classify it as transient.
 func (t *RateLimitingTransport) RoundTrip(req *http.Request) (*http.Response, error) {
 	if err := t.limiterFor(req.URL.Host).Wait(req.Context()); err != nil {
-		return nil, err
+		return nil, fmt.Errorf("%w: %w", ErrRateWait, err)
 	}
 	return t.base.RoundTrip(req)
 }
