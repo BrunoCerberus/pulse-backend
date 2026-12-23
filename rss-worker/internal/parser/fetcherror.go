@@ -33,6 +33,15 @@ func (e *FetchError) Error() string {
 // permanent and retires via the backfill attempt counter. Defaulting unknown
 // errors to permanent is deliberate: charging an attempt is recoverable, while
 // retrying a permanently refused URL five times just wastes the budget.
+//
+// Accepted trade-off: a publisher that always stalls or always answers 5xx/429
+// is retried without an attempt charge, so those rows never advance the
+// cooldown and keep reappearing in the candidate set until the prune window
+// ages them out. The candidate query is limit-bounded, which caps how much
+// such a publisher can crowd out others, and the prune window bounds the
+// lifetime. Charging per-request timeouts instead would retire them faster
+// but would also burn the budget on one-off network blips during a healthy
+// run.
 func IsTransient(err error) bool {
 	if err == nil {
 		return false
