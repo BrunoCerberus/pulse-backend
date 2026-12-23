@@ -69,6 +69,46 @@ func TestNewClientWithRedirectLimit_Timeout(t *testing.T) {
 	}
 }
 
+func TestNewClientWithTransport_UsesSuppliedTransportAndCap(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/0":
+			http.Redirect(w, r, "/1", http.StatusFound)
+		case "/1":
+			http.Redirect(w, r, "/2", http.StatusFound)
+		case "/2":
+			http.Redirect(w, r, "/3", http.StatusFound)
+		case "/3":
+			fmt.Fprint(w, "final")
+		}
+	}))
+	defer server.Close()
+
+	custom := &http.Transport{}
+	client := NewClientWithTransport(4*time.Second, custom, 1)
+
+	if client.Timeout != 4*time.Second {
+		t.Errorf("Timeout = %v, want 4s", client.Timeout)
+	}
+	if client.Transport != custom {
+		t.Error("Transport is not the supplied transport")
+	}
+	if client.CheckRedirect == nil {
+		t.Fatal("CheckRedirect is nil")
+	}
+
+	// The cap applies through the supplied transport: stop at the first
+	// redirect instead of following to /3.
+	resp, err := client.Get(server.URL + "/0")
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusFound {
+		t.Errorf("StatusCode = %d, want %d (redirect stopped)", resp.StatusCode, http.StatusFound)
+	}
+}
+
 func TestNewClientWithRedirectLimit_StopsAtLimit(t *testing.T) {
 	const maxRedirects = 2
 

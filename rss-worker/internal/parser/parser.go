@@ -110,14 +110,11 @@ func newRateLimitTransport(rl RateLimit) *httputil.RateLimitingTransport {
 	return httputil.NewRateLimitingTransport(nil, rl.rps(), rl.burst())
 }
 
-// newClient builds an HTTP client on a shared transport, keeping the
-// per-client timeout and the SSRF redirect cap.
+// newClient builds an HTTP client on a shared transport through the approved
+// httputil factory, keeping the per-client timeout and the SSRF redirect cap.
+// Sharing one transport across clients enforces per-host politeness once.
 func newClient(timeout time.Duration, maxRedirects int, t *httputil.RateLimitingTransport) *http.Client {
-	return &http.Client{
-		Timeout:       timeout,
-		Transport:     t,
-		CheckRedirect: httputil.RedirectLimit(maxRedirects),
-	}
+	return httputil.NewClientWithTransport(timeout, t, maxRedirects)
 }
 
 // EffectiveContentCap returns the effective per-article content cap (in runes)

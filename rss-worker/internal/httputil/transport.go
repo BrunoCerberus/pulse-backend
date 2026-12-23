@@ -238,6 +238,18 @@ func NewClientWithRedirectLimit(timeout time.Duration, maxRedirects int) *http.C
 	}
 }
 
+// NewClientWithTransport creates an http.Client on a caller-supplied transport
+// with a per-client timeout and the SSRF redirect cap. Use it to share one
+// transport (e.g. a RateLimitingTransport) across several clients so a single
+// per-host budget covers all of them, instead of constructing clients by hand.
+func NewClientWithTransport(timeout time.Duration, transport http.RoundTripper, maxRedirects int) *http.Client {
+	return &http.Client{
+		Timeout:       timeout,
+		Transport:     transport,
+		CheckRedirect: RedirectLimit(maxRedirects),
+	}
+}
+
 // RateLimitingTransport wraps an underlying RoundTripper with a per-host token
 // bucket rate limiter. Requests to the same URL.Host share one limiter;
 // different hosts proceed independently.
