@@ -678,18 +678,16 @@ type mockStore struct {
 	updateLogDeadline  time.Time
 
 	// insertEntered/insertProceed gate InsertArticles so a test can cancel
-	// the run context while an insert is in flight; insertCtxErr records
-	// ctx.Err() observed once the gate releases.
+	// the run context while an insert is in flight.
 	insertEntered chan struct{}
 	insertProceed chan struct{}
-	insertCtxErr  error
 }
 
 func (m *mockStore) GetActiveSources(_ context.Context) ([]models.Source, error) {
 	return m.sources, m.sourcesErr
 }
 
-func (m *mockStore) InsertArticles(ctx context.Context, articles []*models.Article) (int, int, error) {
+func (m *mockStore) InsertArticles(_ context.Context, articles []*models.Article) (int, int, error) {
 	if m.insertPanic != "" {
 		panic(m.insertPanic)
 	}
@@ -697,7 +695,6 @@ func (m *mockStore) InsertArticles(ctx context.Context, articles []*models.Artic
 		close(m.insertEntered)
 		<-m.insertProceed
 	}
-	m.insertCtxErr = ctx.Err()
 	return m.insertResult, m.insertSkipped, m.insertErr
 }
 
@@ -1069,7 +1066,9 @@ func TestBookkeepingContext_SurvivesCancellation(t *testing.T) {
 }
 
 // Cancelling after the feed is parsed but before the insert returns must not
-// discard the articles: InsertArticles receives a detached context.
+// discard the articles: processSource hands the run context to InsertArticles,
+// which detaches each request itself (covered by
+// TestInsertArticles_SurvivesCancelledContext), so the insert still completes.
 func TestProcessSource_InsertSurvivesCancellation(t *testing.T) {
 	var serverURL string
 	webServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -1107,9 +1106,6 @@ func TestProcessSource_InsertSurvivesCancellation(t *testing.T) {
 	close(db.insertProceed)
 
 	result := <-done
-	if db.insertCtxErr != nil {
-		t.Errorf("InsertArticles received a cancelled context: %v", db.insertCtxErr)
-	}
 	if result.Error != nil {
 		t.Errorf("expected insert to succeed despite cancellation, got %v", result.Error)
 	}

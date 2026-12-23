@@ -590,14 +590,12 @@ func processSource(ctx context.Context, db Store, rssParser *parser.Parser, sour
 
 	result.ArticlesFetched = len(parseResult.Articles)
 
-	// Insert on a detached, bounded context: the fetch may already have spent
-	// its timeout or been cancelled during enrichment, and dropping the whole
-	// parsed feed then is a pure loss (it would also bump consecutive_failures
-	// for a source that succeeded). Inserts are deduped by url_hash, so a
-	// retry next run is safe.
-	insertCtx, cancelInsert := bookkeepingContext(ctx)
-	defer cancelInsert()
-	inserted, skipped, err := db.InsertArticles(insertCtx, parseResult.Articles)
+	// InsertArticles detaches each request with its own bounded context (see
+	// its doc comment), so this context is only the run's: a cancelled run must
+	// not discard the parsed feed, and each request gets a fresh 60s limit
+	// with no overall budget. Inserts are deduped by url_hash, so a retry next
+	// run is safe.
+	inserted, skipped, err := db.InsertArticles(ctx, parseResult.Articles)
 	result.ArticlesInserted = inserted
 	result.ArticlesSkipped = skipped
 	if err != nil {
