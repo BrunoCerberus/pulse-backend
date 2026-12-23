@@ -1,6 +1,7 @@
 package database
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"io"
@@ -82,7 +83,7 @@ func TestNewClient_RefusesRedirect(t *testing.T) {
 
 	// The call must error (the 302 is a non-2xx the caller rejects) and the
 	// redirect target must never be contacted.
-	if _, err := newTestClient(origin).GetActiveSources(); err == nil {
+	if _, err := newTestClient(origin).GetActiveSources(context.Background()); err == nil {
 		t.Error("expected error when origin redirects, got nil (redirect was followed?)")
 	}
 	if targetHit {
@@ -132,7 +133,7 @@ func TestGetActiveSources_Success(t *testing.T) {
 	defer server.Close()
 
 	client := newTestClient(server)
-	sources, err := client.GetActiveSources()
+	sources, err := client.GetActiveSources(context.Background())
 
 	if err != nil {
 		t.Fatalf("GetActiveSources error: %v", err)
@@ -162,7 +163,7 @@ func TestGetActiveSources_FiltersByInterval(t *testing.T) {
 	defer server.Close()
 
 	client := newTestClient(server)
-	sources, err := client.GetActiveSources()
+	sources, err := client.GetActiveSources(context.Background())
 
 	if err != nil {
 		t.Fatalf("GetActiveSources error: %v", err)
@@ -185,7 +186,7 @@ func TestGetActiveSources_Error(t *testing.T) {
 	defer server.Close()
 
 	client := newTestClient(server)
-	_, err := client.GetActiveSources()
+	_, err := client.GetActiveSources(context.Background())
 
 	if err == nil {
 		t.Error("expected error for 500 response")
@@ -229,7 +230,7 @@ func TestInsertArticles_BatchInsert(t *testing.T) {
 		{Title: "Article 3", URL: "https://example.com/3", URLHash: "hash3"},
 	}
 
-	inserted, skipped, err := client.InsertArticles(articles)
+	inserted, skipped, err := client.InsertArticles(context.Background(), articles)
 
 	if err != nil {
 		t.Fatalf("InsertArticles error: %v", err)
@@ -249,7 +250,7 @@ func TestInsertArticles_EmptyList(t *testing.T) {
 	defer server.Close()
 
 	client := newTestClient(server)
-	inserted, skipped, err := client.InsertArticles(nil)
+	inserted, skipped, err := client.InsertArticles(context.Background(), nil)
 
 	if err != nil {
 		t.Fatalf("InsertArticles error: %v", err)
@@ -275,7 +276,7 @@ func TestInsertArticles_BatchError(t *testing.T) {
 		{Title: "Article 1", URL: "https://example.com/1", URLHash: "hash1"},
 	}
 
-	inserted, skipped, err := client.InsertArticles(articles)
+	inserted, skipped, err := client.InsertArticles(context.Background(), articles)
 
 	// InsertArticles now returns accumulated batch errors
 	if err == nil {
@@ -323,7 +324,7 @@ func TestInsertArticles_WithOGImageUpdate(t *testing.T) {
 		},
 	}
 
-	inserted, skipped, err := client.InsertArticles(articles)
+	inserted, skipped, err := client.InsertArticles(context.Background(), articles)
 
 	if err != nil {
 		t.Fatalf("InsertArticles error: %v", err)
@@ -364,7 +365,7 @@ func TestBatchUpdateArticleImages_Success(t *testing.T) {
 		{URLHash: "hash2", ImageURL: "https://example.com/img2.jpg"},
 	}
 
-	err := client.BatchUpdateArticleImages(updates)
+	err := client.BatchUpdateArticleImages(context.Background(), updates)
 	if err != nil {
 		t.Errorf("BatchUpdateArticleImages error: %v", err)
 	}
@@ -377,7 +378,7 @@ func TestBatchUpdateArticleImages_Empty(t *testing.T) {
 	defer server.Close()
 
 	client := newTestClient(server)
-	err := client.BatchUpdateArticleImages(nil)
+	err := client.BatchUpdateArticleImages(context.Background(), nil)
 	if err != nil {
 		t.Errorf("BatchUpdateArticleImages error: %v", err)
 	}
@@ -404,7 +405,7 @@ func TestCleanupOldArticles_Success(t *testing.T) {
 	defer server.Close()
 
 	client := newTestClient(server)
-	deleted, err := client.CleanupOldArticles(30)
+	deleted, err := client.CleanupOldArticles(context.Background(), 30)
 
 	if err != nil {
 		t.Fatalf("CleanupOldArticles error: %v", err)
@@ -422,7 +423,7 @@ func TestCleanupOldArticles_Error(t *testing.T) {
 	defer server.Close()
 
 	client := newTestClient(server)
-	_, err := client.CleanupOldArticles(30)
+	_, err := client.CleanupOldArticles(context.Background(), 30)
 
 	if err == nil {
 		t.Error("expected error for 500 response")
@@ -449,7 +450,7 @@ func TestCleanupOldImageURLs_Success(t *testing.T) {
 	defer server.Close()
 
 	client := newTestClient(server)
-	pruned, err := client.CleanupOldImageURLs(3)
+	pruned, err := client.CleanupOldImageURLs(context.Background(), 3)
 	if err != nil {
 		t.Fatalf("CleanupOldImageURLs error: %v", err)
 	}
@@ -464,7 +465,7 @@ func TestCleanupOldImageURLs_Error(t *testing.T) {
 	}))
 	defer server.Close()
 
-	if _, err := newTestClient(server).CleanupOldImageURLs(3); err == nil {
+	if _, err := newTestClient(server).CleanupOldImageURLs(context.Background(), 3); err == nil {
 		t.Error("expected error for 500 response, got nil")
 	}
 }
@@ -476,21 +477,21 @@ func TestCleanupOldImageURLs_DecodeError(t *testing.T) {
 	}))
 	defer server.Close()
 
-	if _, err := newTestClient(server).CleanupOldImageURLs(3); err == nil {
+	if _, err := newTestClient(server).CleanupOldImageURLs(context.Background(), 3); err == nil {
 		t.Error("expected decode error, got nil")
 	}
 }
 
 func TestCleanupOldImageURLs_BadURL(t *testing.T) {
 	c := newBadURLClient()
-	if _, err := c.CleanupOldImageURLs(3); err == nil {
+	if _, err := c.CleanupOldImageURLs(context.Background(), 3); err == nil {
 		t.Error("expected bad-URL error, got nil")
 	}
 }
 
 func TestCleanupOldImageURLs_TransportError(t *testing.T) {
 	c := newUnreachableClient(t)
-	if _, err := c.CleanupOldImageURLs(3); err == nil {
+	if _, err := c.CleanupOldImageURLs(context.Background(), 3); err == nil {
 		t.Error("expected transport error, got nil")
 	}
 }
@@ -498,7 +499,7 @@ func TestCleanupOldImageURLs_TransportError(t *testing.T) {
 func TestCleanupOldImageURLs_MarshalError(t *testing.T) {
 	withFailingJSONMarshal(t, func() {
 		c := newBadURLClient()
-		if _, err := c.CleanupOldImageURLs(3); err == nil {
+		if _, err := c.CleanupOldImageURLs(context.Background(), 3); err == nil {
 			t.Error("expected marshal error, got nil")
 		}
 	})
@@ -524,7 +525,7 @@ func TestCleanupOldContent_Success(t *testing.T) {
 	defer server.Close()
 
 	client := newTestClient(server)
-	pruned, err := client.CleanupOldContent(2)
+	pruned, err := client.CleanupOldContent(context.Background(), 2)
 	if err != nil {
 		t.Fatalf("CleanupOldContent error: %v", err)
 	}
@@ -539,7 +540,7 @@ func TestCleanupOldContent_Error(t *testing.T) {
 	}))
 	defer server.Close()
 
-	if _, err := newTestClient(server).CleanupOldContent(2); err == nil {
+	if _, err := newTestClient(server).CleanupOldContent(context.Background(), 2); err == nil {
 		t.Error("expected error for 500 response, got nil")
 	}
 }
@@ -551,21 +552,21 @@ func TestCleanupOldContent_DecodeError(t *testing.T) {
 	}))
 	defer server.Close()
 
-	if _, err := newTestClient(server).CleanupOldContent(2); err == nil {
+	if _, err := newTestClient(server).CleanupOldContent(context.Background(), 2); err == nil {
 		t.Error("expected decode error, got nil")
 	}
 }
 
 func TestCleanupOldContent_BadURL(t *testing.T) {
 	c := newBadURLClient()
-	if _, err := c.CleanupOldContent(2); err == nil {
+	if _, err := c.CleanupOldContent(context.Background(), 2); err == nil {
 		t.Error("expected bad-URL error, got nil")
 	}
 }
 
 func TestCleanupOldContent_TransportError(t *testing.T) {
 	c := newUnreachableClient(t)
-	if _, err := c.CleanupOldContent(2); err == nil {
+	if _, err := c.CleanupOldContent(context.Background(), 2); err == nil {
 		t.Error("expected transport error, got nil")
 	}
 }
@@ -573,7 +574,7 @@ func TestCleanupOldContent_TransportError(t *testing.T) {
 func TestCleanupOldContent_MarshalError(t *testing.T) {
 	withFailingJSONMarshal(t, func() {
 		c := newBadURLClient()
-		if _, err := c.CleanupOldContent(2); err == nil {
+		if _, err := c.CleanupOldContent(context.Background(), 2); err == nil {
 			t.Error("expected marshal error, got nil")
 		}
 	})
@@ -611,7 +612,7 @@ func TestGetArticlesNeedingOGImage_Success(t *testing.T) {
 	defer server.Close()
 
 	client := newTestClient(server)
-	articles, err := client.GetArticlesNeedingOGImage(500, 3, 24, 0)
+	articles, err := client.GetArticlesNeedingOGImage(context.Background(), 500, 3, 24, 0)
 
 	if err != nil {
 		t.Fatalf("GetArticlesNeedingOGImage error: %v", err)
@@ -637,7 +638,7 @@ func TestGetArticlesNeedingOGImage_AppliesAgeFilter(t *testing.T) {
 	defer server.Close()
 
 	client := newTestClient(server)
-	if _, err := client.GetArticlesNeedingOGImage(100, 3, 24, 3); err != nil {
+	if _, err := client.GetArticlesNeedingOGImage(context.Background(), 100, 3, 24, 3); err != nil {
 		t.Fatalf("GetArticlesNeedingOGImage error: %v", err)
 	}
 }
@@ -672,7 +673,7 @@ func TestGetArticlesNeedingContent_Success(t *testing.T) {
 	defer server.Close()
 
 	client := newTestClient(server)
-	articles, err := client.GetArticlesNeedingContent(200, 5, 12, 0)
+	articles, err := client.GetArticlesNeedingContent(context.Background(), 200, 5, 12, 0)
 
 	if err != nil {
 		t.Fatalf("GetArticlesNeedingContent error: %v", err)
@@ -704,7 +705,7 @@ func TestGetArticlesNeedingContent_AppliesAgeFilter(t *testing.T) {
 	defer server.Close()
 
 	client := newTestClient(server)
-	if _, err := client.GetArticlesNeedingContent(100, 3, 24, 2); err != nil {
+	if _, err := client.GetArticlesNeedingContent(context.Background(), 100, 3, 24, 2); err != nil {
 		t.Fatalf("GetArticlesNeedingContent error: %v", err)
 	}
 }
@@ -737,7 +738,7 @@ func TestBumpBackfillAttempts_Success(t *testing.T) {
 	defer server.Close()
 
 	client := newTestClient(server)
-	if err := client.BumpBackfillAttempts([]string{"h1", "h2"}, "image"); err != nil {
+	if err := client.BumpBackfillAttempts(context.Background(), []string{"h1", "h2"}, "image"); err != nil {
 		t.Fatalf("BumpBackfillAttempts error: %v", err)
 	}
 }
@@ -749,7 +750,7 @@ func TestBumpBackfillAttempts_EmptyListIsNoop(t *testing.T) {
 	defer server.Close()
 
 	client := newTestClient(server)
-	if err := client.BumpBackfillAttempts(nil, "image"); err != nil {
+	if err := client.BumpBackfillAttempts(context.Background(), nil, "image"); err != nil {
 		t.Fatalf("BumpBackfillAttempts returned error for empty list: %v", err)
 	}
 }
@@ -778,7 +779,7 @@ func TestBatchUpdateArticleContent_Success(t *testing.T) {
 
 	client := newTestClient(server)
 	updates := []ContentUpdate{{URLHash: "test-hash", Content: "Article body"}}
-	if err := client.BatchUpdateArticleContent(updates); err != nil {
+	if err := client.BatchUpdateArticleContent(context.Background(), updates); err != nil {
 		t.Errorf("BatchUpdateArticleContent error: %v", err)
 	}
 }
@@ -790,7 +791,7 @@ func TestBatchUpdateArticleContent_Empty(t *testing.T) {
 	defer server.Close()
 
 	client := newTestClient(server)
-	if err := client.BatchUpdateArticleContent(nil); err != nil {
+	if err := client.BatchUpdateArticleContent(context.Background(), nil); err != nil {
 		t.Errorf("BatchUpdateArticleContent(nil) error: %v", err)
 	}
 }
@@ -814,7 +815,7 @@ func TestCreateFetchLog_Success(t *testing.T) {
 	defer server.Close()
 
 	client := newTestClient(server)
-	log, err := client.CreateFetchLog()
+	log, err := client.CreateFetchLog(context.Background())
 
 	if err != nil {
 		t.Fatalf("CreateFetchLog error: %v", err)
@@ -848,7 +849,7 @@ func TestUpdateFetchLog_Success(t *testing.T) {
 		Status: "completed",
 	}
 
-	err := client.UpdateFetchLog(log)
+	err := client.UpdateFetchLog(context.Background(), log)
 
 	if err != nil {
 		t.Errorf("UpdateFetchLog error: %v", err)
@@ -923,7 +924,7 @@ func TestBatchUpdateSourceFetchState_Success(t *testing.T) {
 		},
 	}
 
-	if err := client.BatchUpdateSourceFetchState(updates); err != nil {
+	if err := client.BatchUpdateSourceFetchState(context.Background(), updates); err != nil {
 		t.Fatalf("BatchUpdateSourceFetchState error: %v", err)
 	}
 }
@@ -935,7 +936,7 @@ func TestBatchUpdateSourceFetchState_EmptyListIsNoop(t *testing.T) {
 	defer server.Close()
 
 	client := newTestClient(server)
-	if err := client.BatchUpdateSourceFetchState(nil); err != nil {
+	if err := client.BatchUpdateSourceFetchState(context.Background(), nil); err != nil {
 		t.Errorf("BatchUpdateSourceFetchState(nil) error: %v", err)
 	}
 }
@@ -948,7 +949,7 @@ func TestBatchUpdateSourceFetchState_Error(t *testing.T) {
 	defer server.Close()
 
 	client := newTestClient(server)
-	err := client.BatchUpdateSourceFetchState([]SourceFetchState{{ID: "src-1"}})
+	err := client.BatchUpdateSourceFetchState(context.Background(), []SourceFetchState{{ID: "src-1"}})
 	if err == nil {
 		t.Error("expected error for 500 response")
 	}
@@ -975,7 +976,7 @@ func TestCleanupOldFetchLogs_Success(t *testing.T) {
 	defer server.Close()
 
 	client := newTestClient(server)
-	deleted, err := client.CleanupOldFetchLogs(30)
+	deleted, err := client.CleanupOldFetchLogs(context.Background(), 30)
 
 	if err != nil {
 		t.Fatalf("CleanupOldFetchLogs error: %v", err)
@@ -993,7 +994,7 @@ func TestCleanupOldFetchLogs_Error(t *testing.T) {
 	defer server.Close()
 
 	client := newTestClient(server)
-	_, err := client.CleanupOldFetchLogs(30)
+	_, err := client.CleanupOldFetchLogs(context.Background(), 30)
 
 	if err == nil {
 		t.Error("expected error for 500 response")
@@ -1017,7 +1018,7 @@ func TestDoWithRetry_RetriesOnTransientError(t *testing.T) {
 	defer server.Close()
 
 	client := newTestClient(server)
-	sources, err := client.GetActiveSources()
+	sources, err := client.GetActiveSources(context.Background())
 
 	if err != nil {
 		t.Fatalf("expected success after retries, got error: %v", err)
@@ -1054,7 +1055,7 @@ func TestGetActiveSources_DecodeError(t *testing.T) {
 	defer server.Close()
 
 	client := newTestClient(server)
-	if _, err := client.GetActiveSources(); err == nil {
+	if _, err := client.GetActiveSources(context.Background()); err == nil {
 		t.Error("expected decode error, got nil")
 	}
 }
@@ -1067,7 +1068,7 @@ func TestBatchUpdateArticleImages_Error(t *testing.T) {
 	defer server.Close()
 
 	client := newTestClient(server)
-	err := client.BatchUpdateArticleImages([]ImageUpdate{{URLHash: "h1", ImageURL: "http://x/i.jpg"}})
+	err := client.BatchUpdateArticleImages(context.Background(), []ImageUpdate{{URLHash: "h1", ImageURL: "http://x/i.jpg"}})
 	if err == nil {
 		t.Error("expected error for 500 response")
 	}
@@ -1081,7 +1082,7 @@ func TestCreateFetchLog_Error(t *testing.T) {
 	defer server.Close()
 
 	client := newTestClient(server)
-	if _, err := client.CreateFetchLog(); err == nil {
+	if _, err := client.CreateFetchLog(context.Background()); err == nil {
 		t.Error("expected error for 500 response")
 	}
 }
@@ -1095,7 +1096,7 @@ func TestCreateFetchLog_EmptyResponse(t *testing.T) {
 	defer server.Close()
 
 	client := newTestClient(server)
-	if _, err := client.CreateFetchLog(); err == nil {
+	if _, err := client.CreateFetchLog(context.Background()); err == nil {
 		t.Error("expected error when no fetch log returned")
 	}
 }
@@ -1109,7 +1110,7 @@ func TestCreateFetchLog_DecodeError(t *testing.T) {
 	defer server.Close()
 
 	client := newTestClient(server)
-	if _, err := client.CreateFetchLog(); err == nil {
+	if _, err := client.CreateFetchLog(context.Background()); err == nil {
 		t.Error("expected decode error, got nil")
 	}
 }
@@ -1122,7 +1123,7 @@ func TestUpdateFetchLog_Error(t *testing.T) {
 	defer server.Close()
 
 	client := newTestClient(server)
-	err := client.UpdateFetchLog(&models.FetchLog{ID: "log-1", Status: "completed"})
+	err := client.UpdateFetchLog(context.Background(), &models.FetchLog{ID: "log-1", Status: "completed"})
 	if err == nil {
 		t.Error("expected error for 500 response")
 	}
@@ -1137,7 +1138,7 @@ func TestBatchUpdateArticleContent_Error(t *testing.T) {
 
 	client := newTestClient(server)
 	updates := []ContentUpdate{{URLHash: "hash-1", Content: "body"}}
-	if err := client.BatchUpdateArticleContent(updates); err == nil {
+	if err := client.BatchUpdateArticleContent(context.Background(), updates); err == nil {
 		t.Error("expected error for 500 response")
 	}
 }
@@ -1150,7 +1151,7 @@ func TestGetArticlesNeedingOGImage_Error(t *testing.T) {
 	defer server.Close()
 
 	client := newTestClient(server)
-	if _, err := client.GetArticlesNeedingOGImage(500, 3, 24, 0); err == nil {
+	if _, err := client.GetArticlesNeedingOGImage(context.Background(), 500, 3, 24, 0); err == nil {
 		t.Error("expected error for 500 response")
 	}
 }
@@ -1163,7 +1164,7 @@ func TestGetArticlesNeedingOGImage_DecodeError(t *testing.T) {
 	defer server.Close()
 
 	client := newTestClient(server)
-	if _, err := client.GetArticlesNeedingOGImage(500, 3, 24, 0); err == nil {
+	if _, err := client.GetArticlesNeedingOGImage(context.Background(), 500, 3, 24, 0); err == nil {
 		t.Error("expected decode error, got nil")
 	}
 }
@@ -1176,7 +1177,7 @@ func TestGetArticlesNeedingContent_Error(t *testing.T) {
 	defer server.Close()
 
 	client := newTestClient(server)
-	if _, err := client.GetArticlesNeedingContent(200, 5, 12, 0); err == nil {
+	if _, err := client.GetArticlesNeedingContent(context.Background(), 200, 5, 12, 0); err == nil {
 		t.Error("expected error for 500 response")
 	}
 }
@@ -1189,7 +1190,7 @@ func TestGetArticlesNeedingContent_DecodeError(t *testing.T) {
 	defer server.Close()
 
 	client := newTestClient(server)
-	if _, err := client.GetArticlesNeedingContent(200, 5, 12, 0); err == nil {
+	if _, err := client.GetArticlesNeedingContent(context.Background(), 200, 5, 12, 0); err == nil {
 		t.Error("expected decode error, got nil")
 	}
 }
@@ -1202,7 +1203,7 @@ func TestBumpBackfillAttempts_Error(t *testing.T) {
 	defer server.Close()
 
 	client := newTestClient(server)
-	if err := client.BumpBackfillAttempts([]string{"h1"}, "image"); err == nil {
+	if err := client.BumpBackfillAttempts(context.Background(), []string{"h1"}, "image"); err == nil {
 		t.Error("expected error for 500 response")
 	}
 }
@@ -1215,7 +1216,7 @@ func TestCleanupOldArticles_DecodeError(t *testing.T) {
 	defer server.Close()
 
 	client := newTestClient(server)
-	if _, err := client.CleanupOldArticles(30); err == nil {
+	if _, err := client.CleanupOldArticles(context.Background(), 30); err == nil {
 		t.Error("expected decode error, got nil")
 	}
 }
@@ -1228,7 +1229,7 @@ func TestCleanupOldFetchLogs_DecodeError(t *testing.T) {
 	defer server.Close()
 
 	client := newTestClient(server)
-	if _, err := client.CleanupOldFetchLogs(30); err == nil {
+	if _, err := client.CleanupOldFetchLogs(context.Background(), 30); err == nil {
 		t.Error("expected decode error, got nil")
 	}
 }
@@ -1242,7 +1243,7 @@ func TestDoWithRetry_ExhaustsRetries(t *testing.T) {
 	defer server.Close()
 
 	client := newTestClient(server)
-	_, err := client.GetActiveSources()
+	_, err := client.GetActiveSources(context.Background())
 	if err == nil {
 		t.Fatal("expected error after retry exhaustion")
 	}
@@ -1258,7 +1259,7 @@ func TestDoWithRetry_TransportError(t *testing.T) {
 	server.Close()
 
 	client := newTestClient(server)
-	if _, err := client.GetActiveSources(); err == nil {
+	if _, err := client.GetActiveSources(context.Background()); err == nil {
 		t.Error("expected transport error, got nil")
 	}
 }
@@ -1288,49 +1289,49 @@ func newUnreachableClient(t *testing.T) *Client {
 
 func TestBatchUpdateArticleContent_BadURL(t *testing.T) {
 	c := newBadURLClient()
-	if err := c.BatchUpdateArticleContent([]ContentUpdate{{URLHash: "h1", Content: "body"}}); err == nil {
+	if err := c.BatchUpdateArticleContent(context.Background(), []ContentUpdate{{URLHash: "h1", Content: "body"}}); err == nil {
 		t.Error("expected bad-URL error, got nil")
 	}
 }
 
 func TestCreateFetchLog_BadURL(t *testing.T) {
 	c := newBadURLClient()
-	if _, err := c.CreateFetchLog(); err == nil {
+	if _, err := c.CreateFetchLog(context.Background()); err == nil {
 		t.Error("expected bad-URL error, got nil")
 	}
 }
 
 func TestUpdateFetchLog_BadURL(t *testing.T) {
 	c := newBadURLClient()
-	if err := c.UpdateFetchLog(&models.FetchLog{ID: "log-1"}); err == nil {
+	if err := c.UpdateFetchLog(context.Background(), &models.FetchLog{ID: "log-1"}); err == nil {
 		t.Error("expected bad-URL error, got nil")
 	}
 }
 
 func TestCleanupOldArticles_BadURL(t *testing.T) {
 	c := newBadURLClient()
-	if _, err := c.CleanupOldArticles(30); err == nil {
+	if _, err := c.CleanupOldArticles(context.Background(), 30); err == nil {
 		t.Error("expected bad-URL error, got nil")
 	}
 }
 
 func TestCleanupOldFetchLogs_BadURL(t *testing.T) {
 	c := newBadURLClient()
-	if _, err := c.CleanupOldFetchLogs(30); err == nil {
+	if _, err := c.CleanupOldFetchLogs(context.Background(), 30); err == nil {
 		t.Error("expected bad-URL error, got nil")
 	}
 }
 
 func TestGetArticlesNeedingOGImage_BadURL(t *testing.T) {
 	c := newBadURLClient()
-	if _, err := c.GetArticlesNeedingOGImage(10, 3, 24, 0); err == nil {
+	if _, err := c.GetArticlesNeedingOGImage(context.Background(), 10, 3, 24, 0); err == nil {
 		t.Error("expected bad-URL error, got nil")
 	}
 }
 
 func TestGetArticlesNeedingContent_BadURL(t *testing.T) {
 	c := newBadURLClient()
-	if _, err := c.GetArticlesNeedingContent(10, 3, 24, 0); err == nil {
+	if _, err := c.GetArticlesNeedingContent(context.Background(), 10, 3, 24, 0); err == nil {
 		t.Error("expected bad-URL error, got nil")
 	}
 }
@@ -1339,7 +1340,7 @@ func TestGetArticlesNeedingContent_BadURL(t *testing.T) {
 // uses doWithRetry, so a bad baseURL exercises that path.
 func TestGetActiveSources_BadURL(t *testing.T) {
 	c := newBadURLClient()
-	if _, err := c.GetActiveSources(); err == nil {
+	if _, err := c.GetActiveSources(context.Background()); err == nil {
 		t.Error("expected bad-URL error, got nil")
 	}
 }
@@ -1348,56 +1349,56 @@ func TestGetActiveSources_BadURL(t *testing.T) {
 
 func TestBatchUpdateArticleContent_TransportError(t *testing.T) {
 	c := newUnreachableClient(t)
-	if err := c.BatchUpdateArticleContent([]ContentUpdate{{URLHash: "h1", Content: "body"}}); err == nil {
+	if err := c.BatchUpdateArticleContent(context.Background(), []ContentUpdate{{URLHash: "h1", Content: "body"}}); err == nil {
 		t.Error("expected transport error, got nil")
 	}
 }
 
 func TestCreateFetchLog_TransportError(t *testing.T) {
 	c := newUnreachableClient(t)
-	if _, err := c.CreateFetchLog(); err == nil {
+	if _, err := c.CreateFetchLog(context.Background()); err == nil {
 		t.Error("expected transport error, got nil")
 	}
 }
 
 func TestUpdateFetchLog_TransportError(t *testing.T) {
 	c := newUnreachableClient(t)
-	if err := c.UpdateFetchLog(&models.FetchLog{ID: "log-1"}); err == nil {
+	if err := c.UpdateFetchLog(context.Background(), &models.FetchLog{ID: "log-1"}); err == nil {
 		t.Error("expected transport error, got nil")
 	}
 }
 
 func TestCleanupOldArticles_TransportError(t *testing.T) {
 	c := newUnreachableClient(t)
-	if _, err := c.CleanupOldArticles(30); err == nil {
+	if _, err := c.CleanupOldArticles(context.Background(), 30); err == nil {
 		t.Error("expected transport error, got nil")
 	}
 }
 
 func TestCleanupOldFetchLogs_TransportError(t *testing.T) {
 	c := newUnreachableClient(t)
-	if _, err := c.CleanupOldFetchLogs(30); err == nil {
+	if _, err := c.CleanupOldFetchLogs(context.Background(), 30); err == nil {
 		t.Error("expected transport error, got nil")
 	}
 }
 
 func TestGetArticlesNeedingOGImage_TransportError(t *testing.T) {
 	c := newUnreachableClient(t)
-	if _, err := c.GetArticlesNeedingOGImage(10, 3, 24, 0); err == nil {
+	if _, err := c.GetArticlesNeedingOGImage(context.Background(), 10, 3, 24, 0); err == nil {
 		t.Error("expected transport error, got nil")
 	}
 }
 
 func TestGetArticlesNeedingContent_TransportError(t *testing.T) {
 	c := newUnreachableClient(t)
-	if _, err := c.GetArticlesNeedingContent(10, 3, 24, 0); err == nil {
+	if _, err := c.GetArticlesNeedingContent(context.Background(), 10, 3, 24, 0); err == nil {
 		t.Error("expected transport error, got nil")
 	}
 }
 
 func TestInsertArticles_TransportError(t *testing.T) {
 	c := newUnreachableClient(t)
-	_, _, err := c.InsertArticles([]*models.Article{{URLHash: "h", URL: "u"}})
+	_, _, err := c.InsertArticles(context.Background(), []*models.Article{{URLHash: "h", URL: "u"}})
 	if err == nil {
 		t.Error("expected transport error, got nil")
 	}
@@ -1405,7 +1406,7 @@ func TestInsertArticles_TransportError(t *testing.T) {
 
 func TestBatchUpdateArticleImages_TransportError(t *testing.T) {
 	c := newUnreachableClient(t)
-	err := c.BatchUpdateArticleImages([]ImageUpdate{{URLHash: "h", ImageURL: "u"}})
+	err := c.BatchUpdateArticleImages(context.Background(), []ImageUpdate{{URLHash: "h", ImageURL: "u"}})
 	if err == nil {
 		t.Error("expected transport error, got nil")
 	}
@@ -1413,7 +1414,7 @@ func TestBatchUpdateArticleImages_TransportError(t *testing.T) {
 
 func TestBatchUpdateSourceFetchState_TransportError(t *testing.T) {
 	c := newUnreachableClient(t)
-	err := c.BatchUpdateSourceFetchState([]SourceFetchState{{ID: "s1"}})
+	err := c.BatchUpdateSourceFetchState(context.Background(), []SourceFetchState{{ID: "s1"}})
 	if err == nil {
 		t.Error("expected transport error, got nil")
 	}
@@ -1421,7 +1422,7 @@ func TestBatchUpdateSourceFetchState_TransportError(t *testing.T) {
 
 func TestBumpBackfillAttempts_TransportError(t *testing.T) {
 	c := newUnreachableClient(t)
-	if err := c.BumpBackfillAttempts([]string{"h1"}, "image"); err == nil {
+	if err := c.BumpBackfillAttempts(context.Background(), []string{"h1"}, "image"); err == nil {
 		t.Error("expected transport error, got nil")
 	}
 }
@@ -1438,7 +1439,7 @@ func TestInsertArticles_DecodeError(t *testing.T) {
 	defer server.Close()
 
 	c := newTestClient(server)
-	_, _, err := c.InsertArticles([]*models.Article{{URLHash: "h", URL: "u"}})
+	_, _, err := c.InsertArticles(context.Background(), []*models.Article{{URLHash: "h", URL: "u"}})
 	if err == nil {
 		t.Error("expected decode error, got nil")
 	}
@@ -1479,7 +1480,7 @@ func TestInsertArticles_BatchImageUpdateError(t *testing.T) {
 	}}
 	// The outer InsertArticles error should be nil — the image update failure
 	// is logged via Warnf but not propagated.
-	if _, _, err := c.InsertArticles(articles); err != nil {
+	if _, _, err := c.InsertArticles(context.Background(), articles); err != nil {
 		t.Errorf("expected nil error from InsertArticles, got %v", err)
 	}
 }
@@ -1489,7 +1490,7 @@ func TestInsertArticles_BatchImageUpdateError(t *testing.T) {
 func TestInsertArticles_MarshalError(t *testing.T) {
 	withFailingJSONMarshal(t, func() {
 		c := newBadURLClient() // never reached
-		_, _, err := c.InsertArticles([]*models.Article{{URLHash: "h", URL: "u"}})
+		_, _, err := c.InsertArticles(context.Background(), []*models.Article{{URLHash: "h", URL: "u"}})
 		if err == nil {
 			t.Error("expected marshal error, got nil")
 		}
@@ -1499,7 +1500,7 @@ func TestInsertArticles_MarshalError(t *testing.T) {
 func TestBatchUpdateArticleImages_MarshalError(t *testing.T) {
 	withFailingJSONMarshal(t, func() {
 		c := newBadURLClient()
-		if err := c.BatchUpdateArticleImages([]ImageUpdate{{URLHash: "h", ImageURL: "u"}}); err == nil {
+		if err := c.BatchUpdateArticleImages(context.Background(), []ImageUpdate{{URLHash: "h", ImageURL: "u"}}); err == nil {
 			t.Error("expected marshal error, got nil")
 		}
 	})
@@ -1508,7 +1509,7 @@ func TestBatchUpdateArticleImages_MarshalError(t *testing.T) {
 func TestBatchUpdateSourceFetchState_MarshalError(t *testing.T) {
 	withFailingJSONMarshal(t, func() {
 		c := newBadURLClient()
-		if err := c.BatchUpdateSourceFetchState([]SourceFetchState{{ID: "s1"}}); err == nil {
+		if err := c.BatchUpdateSourceFetchState(context.Background(), []SourceFetchState{{ID: "s1"}}); err == nil {
 			t.Error("expected marshal error, got nil")
 		}
 	})
@@ -1517,7 +1518,7 @@ func TestBatchUpdateSourceFetchState_MarshalError(t *testing.T) {
 func TestCreateFetchLog_MarshalError(t *testing.T) {
 	withFailingJSONMarshal(t, func() {
 		c := newBadURLClient()
-		if _, err := c.CreateFetchLog(); err == nil {
+		if _, err := c.CreateFetchLog(context.Background()); err == nil {
 			t.Error("expected marshal error, got nil")
 		}
 	})
@@ -1526,7 +1527,7 @@ func TestCreateFetchLog_MarshalError(t *testing.T) {
 func TestUpdateFetchLog_MarshalError(t *testing.T) {
 	withFailingJSONMarshal(t, func() {
 		c := newBadURLClient()
-		if err := c.UpdateFetchLog(&models.FetchLog{ID: "log-1"}); err == nil {
+		if err := c.UpdateFetchLog(context.Background(), &models.FetchLog{ID: "log-1"}); err == nil {
 			t.Error("expected marshal error, got nil")
 		}
 	})
@@ -1535,7 +1536,7 @@ func TestUpdateFetchLog_MarshalError(t *testing.T) {
 func TestCleanupOldArticles_MarshalError(t *testing.T) {
 	withFailingJSONMarshal(t, func() {
 		c := newBadURLClient()
-		if _, err := c.CleanupOldArticles(30); err == nil {
+		if _, err := c.CleanupOldArticles(context.Background(), 30); err == nil {
 			t.Error("expected marshal error, got nil")
 		}
 	})
@@ -1544,7 +1545,7 @@ func TestCleanupOldArticles_MarshalError(t *testing.T) {
 func TestBumpBackfillAttempts_MarshalError(t *testing.T) {
 	withFailingJSONMarshal(t, func() {
 		c := newBadURLClient()
-		if err := c.BumpBackfillAttempts([]string{"h"}, "image"); err == nil {
+		if err := c.BumpBackfillAttempts(context.Background(), []string{"h"}, "image"); err == nil {
 			t.Error("expected marshal error, got nil")
 		}
 	})
@@ -1553,7 +1554,7 @@ func TestBumpBackfillAttempts_MarshalError(t *testing.T) {
 func TestBatchUpdateArticleContent_MarshalError(t *testing.T) {
 	withFailingJSONMarshal(t, func() {
 		c := newBadURLClient()
-		if err := c.BatchUpdateArticleContent([]ContentUpdate{{URLHash: "h", Content: "body"}}); err == nil {
+		if err := c.BatchUpdateArticleContent(context.Background(), []ContentUpdate{{URLHash: "h", Content: "body"}}); err == nil {
 			t.Error("expected marshal error, got nil")
 		}
 	})
@@ -1566,7 +1567,7 @@ func TestSetHeaders(t *testing.T) {
 	}
 	client := NewClient(cfg)
 
-	req, _ := http.NewRequest("GET", "https://example.com", nil)
+	req, _ := http.NewRequestWithContext(context.Background(), "GET", "https://example.com", nil)
 	client.setHeaders(req)
 
 	if req.Header.Get("apikey") != "my-api-key" {

@@ -14,12 +14,9 @@ linters:
     # errors.Is/As chains ErrBlockedByPolicy and the retry classifier rely on.
     - bodyclose
     - errorlint
-    # noctx is NOT enabled yet, deliberately. It reports findings in
-    # internal/database/supabase.go: requests built with http.NewRequest ignore
-    # the worker's shutdown deadline and hang until the client timeout. Giving
-    # those methods a ctx parameter changes the Client API plus the interfaces
-    # and fakes in main.go/main_test.go, so it belongs in its own PR - enable
-    # this linter in that PR rather than adding a nolint here.
+    # noctx: all database requests are built with http.NewRequestWithContext,
+    # so every method honors the worker's shutdown deadline and fetch timeout.
+    - noctx
 
   exclusions:
     rules:
@@ -29,8 +26,11 @@ linters:
           # Both target production hygiene. In tests, an unclosed httptest
           # response body dies with the server, and a type assertion on an
           # *exec.ExitError the test itself produced cannot be wrapped.
+          # noctx: tests deliberately use client.Get / exec.Command; the
+          # deadline concern is about production requests, not test harnesses.
           - bodyclose
           - errorlint
+          - noctx
 
 # Formatting is enforced by `golangci-lint run` (the Go Lint CI job): gofmt
 # canonicalizes whitespace/comment alignment, goimports additionally groups and
