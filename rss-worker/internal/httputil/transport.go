@@ -289,6 +289,24 @@ func (t *RateLimitingTransport) RoundTrip(req *http.Request) (*http.Response, er
 	return t.base.RoundTrip(req)
 }
 
+// RedirectLimit returns a CheckRedirect func that stops after maxRedirects
+// redirects and validates every hop against SSRF. Pass 0 (or less) to skip
+// CheckRedirect entirely and keep Go's default of 10.
+func RedirectLimit(maxRedirects int) func(req *http.Request, via []*http.Request) error {
+	if maxRedirects <= 0 {
+		return nil
+	}
+	return func(req *http.Request, via []*http.Request) error {
+		if len(via) >= maxRedirects {
+			return http.ErrUseLastResponse
+		}
+		// Defence-in-depth: explicitly validate every redirect hop.
+		// SafeTransport would already reject the dial, but this gives a
+		// clearer error and short-circuits before the network call.
+		return ValidateSSRFTarget(req.URL.String())
+	}
+}
+
 // NewRateLimitedClient returns an http.Client that rate-limits per host and
 // dials via SafeTransport (SSRF-aware DialContext). Used for all user-content
 // fetches (RSS feeds, og:image, full content). rps and burst apply
@@ -299,19 +317,8 @@ func NewRateLimitedClient(timeout time.Duration, rps float64, burst int, maxRedi
 		Timeout:   timeout,
 		Transport: NewRateLimitingTransport(SafeTransport, rps, burst),
 	}
-	if maxRedirects > 0 {
-		client.CheckRedirect = func(req *http.Request, via []*http.Request) error {
-			if len(via) >= maxRedirects {
-				return http.ErrUseLastResponse
-			}
-			// Defence-in-depth: explicitly validate every redirect hop.
-			// SafeTransport would already reject the dial, but this gives a
-			// clearer error and short-circuits before the network call.
-			if err := ValidateSSRFTarget(req.URL.String()); err != nil {
-				return err
-			}
-			return nil
-		}
+	if cr := RedirectLimit(maxRedirects); cr != nil {
+		client.CheckRedirect = cr
 	}
 	return client
 }

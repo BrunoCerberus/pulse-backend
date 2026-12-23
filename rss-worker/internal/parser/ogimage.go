@@ -8,7 +8,6 @@ import (
 	"strings"
 	"time"
 
-	"github.com/pulsefeed/rss-worker/internal/httputil"
 	"github.com/pulsefeed/rss-worker/internal/logger"
 )
 
@@ -17,10 +16,11 @@ type OGImageExtractor struct {
 	client *http.Client
 }
 
-// NewOGImageExtractor creates a new extractor. Uses current package rate-limit
-// settings; call parser.SetHostRateLimit first to override defaults.
-func NewOGImageExtractor() *OGImageExtractor {
-	return &OGImageExtractor{client: httputil.NewRateLimitedClient(10*time.Second, hostRPS, hostBurst, 3)}
+// NewOGImageExtractor creates a new extractor with its own rate-limited
+// transport. Parser.New shares one transport across its clients; use this
+// constructor only when an extractor is built standalone.
+func NewOGImageExtractor(rl RateLimit) *OGImageExtractor {
+	return &OGImageExtractor{client: newClient(10*time.Second, 3, newRateLimitTransport(rl))}
 }
 
 // ogImagePatterns are regex patterns to extract og:image from HTML
@@ -44,9 +44,12 @@ var ogImagePatterns = []*regexp.Regexp{
 //
 // The fetch goes through SafeTransport so SSRF protection is enforced at the
 // dial layer (cloud-metadata, RFC 1918, link-local, loopback are all
-// rejected). The extracted URL is also re-validated lexically — IP literals
+// rejected). The extracted URL is also re-validated lexically - IP literals
 // in private ranges are rejected (so a third-party publisher's compromised
 // page can't push iOS clients into probing internal addresses).
+//
+// A non-200 response returns a *FetchError carrying the status; use
+// IsTransient to tell retryable failures (5xx) from permanent ones (404).
 func (e *OGImageExtractor) ExtractOGImage(ctx context.Context, articleURL string) (string, error) {
 	req, err := http.NewRequestWithContext(ctx, "GET", articleURL, nil)
 	if err != nil {
@@ -67,7 +70,7 @@ func (e *OGImageExtractor) ExtractOGImage(ctx context.Context, articleURL string
 	if resp.StatusCode != http.StatusOK {
 		_, _ = io.Copy(io.Discard, resp.Body) // drain body to enable connection reuse
 		logger.Debugf("[OG-HTTP] Non-200 status %d for %s", resp.StatusCode, articleURL)
-		return "", nil // Not an error, just no image found
+		return "", &FetchError{URL: articleURL, Status: resp.StatusCode}
 	}
 
 	// Read only the first 100KB to find meta tags (they're in <head>)

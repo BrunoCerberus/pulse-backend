@@ -2,6 +2,7 @@ package parser
 
 import (
 	"context"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -80,16 +81,18 @@ func TestExtractOGImage(t *testing.T) {
 			expectedImage: "",
 		},
 		{
-			name:          "404 response returns empty",
+			name:          "404 response returns FetchError",
 			htmlContent:   "Not Found",
 			statusCode:    404,
 			expectedImage: "",
+			expectError:   true,
 		},
 		{
-			name:          "500 response returns empty",
+			name:          "500 response returns FetchError",
 			htmlContent:   "Internal Server Error",
 			statusCode:    500,
 			expectedImage: "",
+			expectError:   true,
 		},
 		{
 			name: "relative URL ignored",
@@ -164,7 +167,7 @@ func TestExtractOGImage(t *testing.T) {
 			}))
 			defer server.Close()
 
-			extractor := NewOGImageExtractor()
+			extractor := NewOGImageExtractor(RateLimit{})
 			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 			defer cancel()
 
@@ -175,6 +178,21 @@ func TestExtractOGImage(t *testing.T) {
 			}
 			if !tt.expectError && err != nil {
 				t.Errorf("unexpected error: %v", err)
+			}
+			if tt.expectError {
+				var fe *FetchError
+				if !errors.As(err, &fe) {
+					t.Fatalf("expected *FetchError, got %T", err)
+				}
+				if fe.Status != tt.statusCode {
+					t.Errorf("FetchError.Status = %d, want %d", fe.Status, tt.statusCode)
+				}
+				if fe.URL != server.URL {
+					t.Errorf("FetchError.URL = %q, want %q", fe.URL, server.URL)
+				}
+				if got := IsTransient(err); got != (tt.statusCode >= 500) {
+					t.Errorf("IsTransient(%v) = %v", err, got)
+				}
 			}
 			if got != tt.expectedImage {
 				t.Errorf("ExtractOGImage() = %q, want %q", got, tt.expectedImage)
@@ -190,7 +208,7 @@ func TestExtractOGImage_Timeout(t *testing.T) {
 	}))
 	defer server.Close()
 
-	extractor := NewOGImageExtractor()
+	extractor := NewOGImageExtractor(RateLimit{})
 	ctx, cancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
 	defer cancel()
 
@@ -201,7 +219,7 @@ func TestExtractOGImage_Timeout(t *testing.T) {
 }
 
 func TestExtractOGImage_InvalidURL(t *testing.T) {
-	extractor := NewOGImageExtractor()
+	extractor := NewOGImageExtractor(RateLimit{})
 	ctx := context.Background()
 
 	_, err := extractor.ExtractOGImage(ctx, "not-a-valid-url")
@@ -219,7 +237,7 @@ func TestExtractOGImage_UserAgent(t *testing.T) {
 	}))
 	defer server.Close()
 
-	extractor := NewOGImageExtractor()
+	extractor := NewOGImageExtractor(RateLimit{})
 	ctx := context.Background()
 
 	extractor.ExtractOGImage(ctx, server.URL)
@@ -238,7 +256,7 @@ func TestExtractOGImage_AcceptHeader(t *testing.T) {
 	}))
 	defer server.Close()
 
-	extractor := NewOGImageExtractor()
+	extractor := NewOGImageExtractor(RateLimit{})
 	ctx := context.Background()
 
 	extractor.ExtractOGImage(ctx, server.URL)
@@ -259,7 +277,7 @@ func TestExtractOGImage_LargeContent(t *testing.T) {
 	}))
 	defer server.Close()
 
-	extractor := NewOGImageExtractor()
+	extractor := NewOGImageExtractor(RateLimit{})
 	ctx := context.Background()
 
 	got, err := extractor.ExtractOGImage(ctx, server.URL)
@@ -283,7 +301,7 @@ func TestOGImagePatterns_Count(t *testing.T) {
 // TestExtractOGImage_BadURLEscape covers the `http.NewRequestWithContext`
 // error branch — a URL with an invalid percent escape fails URL parsing.
 func TestExtractOGImage_BadURLEscape(t *testing.T) {
-	extractor := NewOGImageExtractor()
+	extractor := NewOGImageExtractor(RateLimit{})
 	_, err := extractor.ExtractOGImage(context.Background(), "http://example.com/%ZZ")
 	if err == nil {
 		t.Error("expected URL parse error, got nil")
@@ -308,7 +326,7 @@ func TestExtractOGImage_BodyReadError(t *testing.T) {
 	}))
 	defer server.Close()
 
-	extractor := NewOGImageExtractor()
+	extractor := NewOGImageExtractor(RateLimit{})
 	_, err := extractor.ExtractOGImage(context.Background(), server.URL)
 	if err == nil {
 		t.Error("expected body read error on truncated response, got nil")
@@ -316,7 +334,7 @@ func TestExtractOGImage_BodyReadError(t *testing.T) {
 }
 
 func TestNewOGImageExtractor(t *testing.T) {
-	extractor := NewOGImageExtractor()
+	extractor := NewOGImageExtractor(RateLimit{})
 
 	if extractor == nil {
 		t.Fatal("NewOGImageExtractor returned nil")

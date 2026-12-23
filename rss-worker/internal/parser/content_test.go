@@ -2,6 +2,7 @@ package parser
 
 import (
 	"context"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -36,7 +37,7 @@ func TestExtractContent_Success(t *testing.T) {
 	}))
 	defer server.Close()
 
-	extractor := NewContentExtractor()
+	extractor := NewContentExtractor(RateLimit{})
 	ctx := context.Background()
 
 	result, err := extractor.ExtractContent(ctx, server.URL)
@@ -72,7 +73,7 @@ func TestExtractContent_ShortContent(t *testing.T) {
 	}))
 	defer server.Close()
 
-	extractor := NewContentExtractor()
+	extractor := NewContentExtractor(RateLimit{})
 	ctx := context.Background()
 
 	result, err := extractor.ExtractContent(ctx, server.URL)
@@ -92,16 +93,19 @@ func TestExtractContent_404Response(t *testing.T) {
 	}))
 	defer server.Close()
 
-	extractor := NewContentExtractor()
+	extractor := NewContentExtractor(RateLimit{})
 	ctx := context.Background()
 
 	result, err := extractor.ExtractContent(ctx, server.URL)
-	if err != nil {
-		t.Fatalf("unexpected error: %v", err)
+	if err == nil {
+		t.Fatal("expected error for 404 response")
 	}
-
 	if result != nil {
 		t.Error("expected nil result for 404 response")
+	}
+	var fe *FetchError
+	if !errors.As(err, &fe) || fe.Status != http.StatusNotFound {
+		t.Fatalf("expected *FetchError{Status: 404}, got %T: %v", err, err)
 	}
 }
 
@@ -112,21 +116,24 @@ func TestExtractContent_500Response(t *testing.T) {
 	}))
 	defer server.Close()
 
-	extractor := NewContentExtractor()
+	extractor := NewContentExtractor(RateLimit{})
 	ctx := context.Background()
 
 	result, err := extractor.ExtractContent(ctx, server.URL)
-	if err != nil {
-		t.Fatalf("unexpected error: %v", err)
+	if err == nil {
+		t.Fatal("expected error for 500 response")
 	}
-
 	if result != nil {
 		t.Error("expected nil result for 500 response")
+	}
+	var fe *FetchError
+	if !errors.As(err, &fe) || fe.Status != http.StatusInternalServerError {
+		t.Fatalf("expected *FetchError{Status: 500}, got %T: %v", err, err)
 	}
 }
 
 func TestExtractContent_InvalidURL(t *testing.T) {
-	extractor := NewContentExtractor()
+	extractor := NewContentExtractor(RateLimit{})
 	ctx := context.Background()
 
 	_, err := extractor.ExtractContent(ctx, "not-a-valid-url")
@@ -138,7 +145,7 @@ func TestExtractContent_InvalidURL(t *testing.T) {
 // TestExtractContent_URLParseError covers the `url.Parse` error branch — a
 // URL with an invalid percent escape triggers it before the HTTP call is made.
 func TestExtractContent_URLParseError(t *testing.T) {
-	extractor := NewContentExtractor()
+	extractor := NewContentExtractor(RateLimit{})
 	_, err := extractor.ExtractContent(context.Background(), "http://example.com/%ZZ")
 	if err == nil {
 		t.Error("expected URL parse error, got nil")
@@ -165,7 +172,7 @@ func TestExtractContent_ReadabilityError(t *testing.T) {
 	}))
 	defer server.Close()
 
-	extractor := NewContentExtractor()
+	extractor := NewContentExtractor(RateLimit{})
 	_, err := extractor.ExtractContent(context.Background(), server.URL)
 	if err == nil {
 		t.Error("expected readability error on truncated body, got nil")
@@ -179,7 +186,7 @@ func TestExtractContent_Timeout(t *testing.T) {
 	}))
 	defer server.Close()
 
-	extractor := NewContentExtractor()
+	extractor := NewContentExtractor(RateLimit{})
 	ctx, cancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
 	defer cancel()
 
@@ -202,7 +209,7 @@ func TestExtractContent_Headers(t *testing.T) {
 	}))
 	defer server.Close()
 
-	extractor := NewContentExtractor()
+	extractor := NewContentExtractor(RateLimit{})
 	ctx := context.Background()
 
 	extractor.ExtractContent(ctx, server.URL)
@@ -226,7 +233,7 @@ func TestExtractTextContent_Success(t *testing.T) {
 	}))
 	defer server.Close()
 
-	extractor := NewContentExtractor()
+	extractor := NewContentExtractor(RateLimit{})
 	ctx := context.Background()
 
 	text, err := extractor.ExtractTextContent(ctx, server.URL)
@@ -253,7 +260,7 @@ func TestExtractTextContent_ShortContent(t *testing.T) {
 	}))
 	defer server.Close()
 
-	extractor := NewContentExtractor()
+	extractor := NewContentExtractor(RateLimit{})
 	ctx := context.Background()
 
 	text, err := extractor.ExtractTextContent(ctx, server.URL)
@@ -272,21 +279,24 @@ func TestExtractTextContent_404Response(t *testing.T) {
 	}))
 	defer server.Close()
 
-	extractor := NewContentExtractor()
+	extractor := NewContentExtractor(RateLimit{})
 	ctx := context.Background()
 
 	text, err := extractor.ExtractTextContent(ctx, server.URL)
-	if err != nil {
-		t.Fatalf("unexpected error: %v", err)
+	if err == nil {
+		t.Fatal("expected error for 404 response")
 	}
-
 	if text != "" {
 		t.Errorf("expected empty text for 404 response, got %q", text)
+	}
+	var fe *FetchError
+	if !errors.As(err, &fe) || fe.Status != http.StatusNotFound {
+		t.Fatalf("expected *FetchError{Status: 404}, got %T: %v", err, err)
 	}
 }
 
 func TestNewContentExtractor(t *testing.T) {
-	extractor := NewContentExtractor()
+	extractor := NewContentExtractor(RateLimit{})
 
 	if extractor == nil {
 		t.Fatal("NewContentExtractor returned nil")
