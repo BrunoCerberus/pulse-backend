@@ -11,7 +11,6 @@ import (
 	"os"
 	"os/exec"
 	"strings"
-	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -935,6 +934,9 @@ func TestRunFetch_SourceParseError(t *testing.T) {
 	if err != nil {
 		t.Fatalf("runFetch returned error: %v", err)
 	}
+	if len(db.fetchStateUpdates) != 1 || db.fetchStateUpdates[0].ConsecutiveFailures != 1 {
+		t.Errorf("fetchStateUpdates = %+v, want one update with ConsecutiveFailures 1", db.fetchStateUpdates)
+	}
 }
 
 func TestRunFetch_UpdateFetchLogError(t *testing.T) {
@@ -954,30 +956,24 @@ func TestRunFetch_UpdateFetchLogError(t *testing.T) {
 
 // Cancelling the run mid-flight (SIGTERM) must not discard the end-of-run
 // bookkeeping: source fetch state and the fetch log are written with a
-// detached context, so a timed-out or cancelled run still persists them.
+// detached context, so a timed-out or cancelled run still persists them. Only
+// the source that finished gets a state update; the interrupted one keeps its
+// stored state.
 func TestRunFetch_PersistsStateAfterCancellation(t *testing.T) {
 	var serverURL string
-	var once sync.Once
-	started := make(chan struct{})
-	release := make(chan struct{})
+	stalled := make(chan struct{})
 	webServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		once.Do(func() { close(started) })
-		select {
-		case <-release:
-		case <-time.After(2 * time.Second):
+		switch r.URL.Path {
+		case "/finished":
+			rss := fmt.Sprintf(`<?xml version="1.0"?><rss version="2.0"><channel><title>Feed</title><item><title>A</title><link>%s/article/1</link></item></channel></rss>`, serverURL)
+			w.Header().Set("Content-Type", "application/xml")
+			_, _ = w.Write([]byte(rss))
+		case "/interrupted":
+			close(stalled)
+			<-r.Context().Done()
+		default:
+			w.WriteHeader(http.StatusNotFound)
 		}
-		rss := fmt.Sprintf(`<?xml version="1.0" encoding="UTF-8"?>
-<rss version="2.0">
-  <channel>
-    <title>Test Feed</title>
-    <item>
-      <title>Test Article</title>
-      <link>%s/article/1</link>
-    </item>
-  </channel>
-</rss>`, serverURL)
-		w.Header().Set("Content-Type", "application/xml")
-		_, _ = w.Write([]byte(rss))
 	}))
 	defer webServer.Close()
 	serverURL = webServer.URL
@@ -987,18 +983,22 @@ func TestRunFetch_PersistsStateAfterCancellation(t *testing.T) {
 
 	db := &mockStore{
 		sources: []models.Source{
-			{ID: "src-1", Name: "Test Source", FeedURL: webServer.URL + "/feed", Language: "en"},
+			{ID: "src-finished", Name: "Finished", FeedURL: webServer.URL + "/finished", Language: "en"},
+			{ID: "src-interrupted", Name: "Interrupted", FeedURL: webServer.URL + "/interrupted", Language: "en", ConsecutiveFailures: 4},
 		},
-		fetchLog:     &models.FetchLog{ID: "log-1", Status: "running", Errors: []string{}},
-		insertResult: 1,
+		fetchLog:      &models.FetchLog{ID: "log-1", Status: "running", Errors: []string{}},
+		insertResult:  1,
+		insertEntered: make(chan struct{}),
+		insertProceed: make(chan struct{}),
 	}
 
 	done := make(chan error, 1)
 	go func() { done <- runFetch(ctx, db, parser.New(parser.RateLimit{}), 5, runConfig{}) }()
 
-	<-started
-	cancel() // SIGTERM mid-run
-	close(release)
+	<-db.insertEntered
+	<-stalled
+	cancel() // SIGTERM with one source inserting and the other mid-fetch
+	close(db.insertProceed)
 
 	if err := <-done; err != nil {
 		t.Fatalf("runFetch returned error: %v", err)
@@ -1024,8 +1024,40 @@ func TestRunFetch_PersistsStateAfterCancellation(t *testing.T) {
 	if !db.updateLogDeadline.After(db.fetchStateDeadline) {
 		t.Errorf("UpdateFetchLog deadline %v is not later than BatchUpdateSourceFetchState deadline %v; the writes must not share one budget", db.updateLogDeadline, db.fetchStateDeadline)
 	}
-	if len(db.fetchStateUpdates) != 1 {
-		t.Errorf("fetchStateUpdates = %d, want 1", len(db.fetchStateUpdates))
+	if len(db.fetchStateUpdates) != 1 || db.fetchStateUpdates[0].ID != "src-finished" {
+		t.Errorf("fetchStateUpdates = %+v, want only src-finished", db.fetchStateUpdates)
+	}
+}
+
+// Sources the run never got to must not move towards an open circuit: with the
+// run already cancelled, no source is contacted, so none may be charged. The
+// fetch log still records them.
+func TestRunFetch_CancelledRunDoesNotChargeSources(t *testing.T) {
+	webServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		t.Errorf("unexpected request to %s after cancellation", r.URL.Path)
+	}))
+	defer webServer.Close()
+
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+
+	fetchLog := &models.FetchLog{ID: "log-1", Status: "running", Errors: []string{}}
+	db := &mockStore{
+		sources: []models.Source{
+			{ID: "src-1", Name: "One", FeedURL: webServer.URL + "/one", Language: "en", ConsecutiveFailures: 4},
+			{ID: "src-2", Name: "Two", FeedURL: webServer.URL + "/two", Language: "en"},
+		},
+		fetchLog: fetchLog,
+	}
+
+	if err := runFetch(ctx, db, parser.New(parser.RateLimit{}), 1, runConfig{}); err != nil {
+		t.Fatalf("runFetch returned error: %v", err)
+	}
+	if len(db.fetchStateUpdates) != 0 {
+		t.Errorf("fetchStateUpdates = %+v, want none", db.fetchStateUpdates)
+	}
+	if fetchLog.Status != "failed" || len(fetchLog.Errors) != 2 {
+		t.Errorf("fetch log status = %q with %d errors, want failed with 2", fetchLog.Status, len(fetchLog.Errors))
 	}
 }
 

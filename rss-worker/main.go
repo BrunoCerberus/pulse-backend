@@ -504,6 +504,13 @@ func runFetch(baseCtx context.Context, db Store, rssParser *parser.Parser, maxCo
 		if result.Error != nil {
 			errMsg := fmt.Sprintf("%s: %v", result.Source.Name, result.Error)
 			errors = append(errors, errMsg)
+			// The run was cancelled or timed out: the source did not fail, so
+			// leave its stored state alone. Check the run's context, not the
+			// error: a per-request timeout on a live run is a real failure.
+			if ctx.Err() != nil {
+				sourceLog.Warn("source_interrupted", "err", result.Error.Error())
+				continue
+			}
 			sourceLog.Error("source_failed",
 				"err", result.Error.Error(),
 				"consecutive_failures", result.Source.ConsecutiveFailures+1,
@@ -514,9 +521,9 @@ func runFetch(baseCtx context.Context, db Store, rssParser *parser.Parser, maxCo
 			sourceLog.Info("source_succeeded")
 		}
 
-		// Persist per-source state for every source (success or failure) so
-		// the circuit breaker counter advances/resets and cache validators
-		// are captured or preserved.
+		// Persist per-source state for every finished source (success or
+		// failure) so the circuit breaker counter advances/resets and cache
+		// validators are captured or preserved.
 		fetchStateUpdates = append(fetchStateUpdates, buildSourceFetchState(result.Source, result, now, rc))
 	}
 

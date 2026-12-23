@@ -281,6 +281,8 @@ rather than line numbers so this stays accurate as code moves.
 - **C-CIRCUIT** — per-source circuit breaker (`consecutive_failures`,
   `circuit_open_until`, exponential backoff capped at 24 h); open-circuit sources
   are excluded at the DB query layer.
+  Errors collected after the run itself was cancelled or timed out are not
+  counted, so a cut-off run cannot open the circuit of a healthy source.
 
 ### Database controls
 
