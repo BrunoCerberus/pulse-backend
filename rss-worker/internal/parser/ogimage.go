@@ -17,7 +17,7 @@ type OGImageExtractor struct {
 }
 
 // NewOGImageExtractor creates a new extractor with its own rate-limited
-// transport. Parser.New shares one transport across its clients; use this
+// transport. Parser.New gives each client its own transport; use this
 // constructor only when an extractor is built standalone.
 func NewOGImageExtractor(rl RateLimit) *OGImageExtractor {
 	return &OGImageExtractor{client: newClient(10*time.Second, 3, newRateLimitTransport(rl))}

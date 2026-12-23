@@ -27,7 +27,7 @@ type ContentExtractor struct {
 }
 
 // NewContentExtractor creates a new extractor with its own rate-limited
-// transport. Parser.New shares one transport across its clients; use this
+// transport. Parser.New gives each client its own transport; use this
 // constructor only when an extractor is built standalone.
 func NewContentExtractor(rl RateLimit) *ContentExtractor {
 	return &ContentExtractor{client: newClient(15*time.Second, 3, newRateLimitTransport(rl))}
