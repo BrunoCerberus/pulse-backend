@@ -268,8 +268,10 @@ rather than line numbers so this stays accurate as code moves.
   which since Go 1.17 discards the whole query on a `;` — collapsing distinct
   articles to one `url_hash`).
 - **C-CLAMP** — `clampPublishedDate` bounds `published_at` to `[now-10y, now+1h]`.
-- **C-RATELIMIT** — `RateLimitingTransport` applies a per-host token bucket
-  (default 2 rps / burst 5) to all user-content clients.
+- **C-RATELIMIT** - `RateLimitingTransport` applies a per-host token bucket
+  (default 2 rps / burst 5) to all user-content clients. One bucket per host
+  is **shared** across the feed, og:image, and content fetchers, so the three
+  paths cannot multiply the request rate against a single publisher.
 - **C-CIRCUIT** — per-source circuit breaker (`consecutive_failures`,
   `circuit_open_until`, exponential backoff capped at 24 h); open-circuit sources
   are excluded at the DB query layer.

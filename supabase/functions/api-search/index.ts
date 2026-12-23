@@ -46,19 +46,18 @@ function parseLimit(raw: string | null): number {
   return Math.min(Math.max(parsed, MIN_LIMIT), MAX_LIMIT);
 }
 
+/**
+ * Parses `offset`, clamped to MAX_OFFSET. `pastCap` is true when the caller
+ * paged past the cap: such a request is "end of results", not "replay page
+ * 10000-10019", so it gets an empty page rather than a repeat. The SQL
+ * function enforces the same semantics (LIMIT 0), so a direct RPC call
+ * behaves the same way.
+ */
 function parseOffset(raw: string | null): { value: number; pastCap: boolean } {
   const parsed = parseInt(raw ?? "", 10);
   if (!Number.isFinite(parsed) || parsed < 0) return { value: 0, pastCap: false };
   return { value: Math.min(parsed, MAX_OFFSET), pastCap: parsed > MAX_OFFSET };
 }
-
-/**
- * True when the caller paged past MAX_OFFSET. Such a request is "end of
- * results", not "replay page 10000-10019": a client that stops paging on an
- * empty array would otherwise never stop on broad queries. The SQL function
- * enforces the same semantics (LIMIT 0), so a direct RPC call behaves the
- * same way.
- */
 
 /**
  * Content-language filter. Anything that isn't a bare ISO 639-1 code is
